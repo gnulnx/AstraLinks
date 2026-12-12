@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test",
-    "test:browser": "npm run build && node scripts/golf-lobby-check.mjs && node scripts/scorecard-check.mjs"
+    "test:browser": "npm run build && node scripts/golf-lobby-check.mjs && node scripts/scorecard-check.mjs && node scripts/rankings-check.mjs"
   },
   "dependencies": {
     "@fontsource/archivo-black": "5.3.1",

@@ -1,3 +1,4 @@
+import { rankings } from './rankings.js'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
@@ -16,6 +17,7 @@ export function createGolfHost({
   port = Number(process.env.PORT || 3002),
   hostname = process.env.HOST || '0.0.0.0',
   reconnectMs = 120000,
+  dataDir = process.env.ASTRALINKS_DATA || fileURLToPath(new URL('../data/', import.meta.url)),
 } = {}) {
   let closing = false
   const addresses = Object.entries(networkInterfaces()).flatMap(([name, items]) =>
@@ -26,6 +28,7 @@ export function createGolfHost({
   const invite = () => 'http://' + lanAddress + ':' + server.address().port + '/?lan=1'
   const app = express()
   app.disable('x-powered-by')
+  app.use('/api/rankings', rankings(dataDir))
   app.use(express.static(root, { setHeaders(res, path) {
     res.set('Cache-Control', path.startsWith(resolve(root, 'assets') + '/') ? 'public, max-age=31536000, immutable' : 'no-cache')
   } }))

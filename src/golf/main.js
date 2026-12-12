@@ -1,3 +1,4 @@
+import { rankings, postScore } from './rankings.js'
 import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
@@ -22,6 +23,7 @@ import { PROTOCOL_VERSION } from '../protocol.js'
 
 const $ = (id) => document.getElementById(id),
   modal = $('modal')
+let ranked = null
 let course = tideline,
   round,
   scene,
@@ -142,6 +144,7 @@ function leave(message = '') {
   seat = -1
   match = ''
   round = null
+  ranked = null
   spin = 'none'
   flight = null
   waitingForSettle = false
@@ -332,14 +335,14 @@ function refresh(reset = true) {
     String(course.holes.length).padStart(2, '0') +
     '   ·   PAR ' +
     h.par
-  $('ownership').classList.toggle('solo', !socket)
+  $('ownership').classList.toggle('solo', !socket && !ranked)
   $('ownership').textContent = flight
     ? 'BALL IN PLAY'
     : socket
       ? (seat === round.active ? 'YOUR TURN · ' : 'WATCHING · ') +
         'P' +
         (round.active + 1)
-      : 'SOLO ROUND'
+      : ranked ? 'RANKED ROUND' : 'SOLO ROUND'
   $('shotStats').textContent = flight
     ? 'Following shot'
     : 'Stroke ' +
@@ -360,6 +363,7 @@ function showCard() {
   const { wrap, art } = scorecard(course, round)
   if (!done && socket && seat === 1)
     wrap.append(para('Player 1 advances the round.'))
+  if (done && ranked) postScore(wrap, ranked, round)
   const actions = done
     ? [['Clubhouse', () => leave()]]
     : socket && seat === 1
@@ -375,11 +379,16 @@ function showCard() {
                 return
               }
               nextHole(course, round)
+              if (ranked) round.wind = ranked.winds[round.hole]
               closeDialog()
               sync()
             },
           ],
         ]
+  if (done && ranked) {
+    const id = ranked.id
+    actions.unshift(['Rankings', () => { leave(); openBoard(id) }])
+  }
   if (!done) actions.push(['Leave round', () => leave()])
   dialog(
     'card' + round.turn + done,
@@ -510,13 +519,21 @@ function strike(input, now) {
   }
   const shot = takeShot(course, round, input)
   if (shot) {
+    if (ranked) ranked.shots.push(input)
     flight = { shot, start: now }
     refresh(false)
   }
 }
-$('solo').onclick = () => {
+const openBoard = rankings(menu, (game) => {
+  menu.load(game.id)
+  startSolo(game)
+})
+$('solo').onclick = () => startSolo(null)
+function startSolo(game) {
   if (!playingSurface()) return
+  ranked = game
   round = newRound(course)
+  if (ranked) round.wind = ranked.winds[0]
   loadedHole = -1
   sync()
 }

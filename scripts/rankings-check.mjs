@@ -1,0 +1,51 @@
+import { chromium } from 'playwright'
+import { createGolfHost } from '../server/host.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+const dataDir = mkdtempSync(join(tmpdir(), 'ranks-'))
+const host = createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
+const url = await host.listen()
+const browser = await chromium.launch({
+  executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  args: ['--enable-unsafe-swiftshader'],
+})
+try {
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } })
+  page.setDefaultTimeout(6000)
+  const errors = []
+  page.on('pageerror', (err) => errors.push(err.message))
+  const snap = async (name) => {
+    if (process.env.CARD_PREVIEW)
+      await page.screenshot({ path: join(process.env.CARD_PREVIEW, name + '.png') })
+  }
+  await page.goto(url, { waitUntil: 'networkidle' })
+  await snap('rank-home')
+  await page.click('#rankings')
+  await page.waitForSelector('#handle')
+  await snap('rank-desktop')
+  await page.setViewportSize({ width: 375, height: 740 })
+  await page.click('#boardCourses button:last-child')
+  await page.waitForSelector('#handle')
+  await snap('rank-phone')
+  await page.fill('#handle', 'Captain_9')
+  await page.click('#rankStart')
+  await page.getByText('RANKED ROUND', { exact: true }).waitFor()
+  assert.equal(await page.textContent('#courseLabel'), 'COASTAL NINE')
+  await page.click('#exitGame')
+  await page.locator('#modalActions button').last().click()
+  await page.reload()
+  await page.click('#rankings')
+  await page.getByText(/Captain_9/).waitFor()
+  await page.click('#boardClose')
+  await page.click('#solo')
+  await page.waitForSelector('#game')
+  assert.equal(await page.textContent('#ownership'), 'SOLO ROUND')
+  assert.deepEqual(errors, [])
+  console.log('PASS ranked entry, browser identity, course choice and unranked solo')
+} finally {
+  await browser.close()
+  await host.close()
+  rmSync(dataDir, { recursive: true, force: true })
+}
