@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws'
 
-export function createRoom(table) {
+export function createRoom(table, onEnd = () => {}) {
   const seats = [null, null]
   const online = () => seats.map((s) => s?.socket?.readyState === WebSocket.OPEN)
   function broadcast() {
@@ -13,6 +13,7 @@ export function createRoom(table) {
   }
   function end(reason) {
     const members = seats.splice(0, 2, null, null)
+    onEnd()
     table.reset()
     for (const seat of members) {
       if (!seat) continue

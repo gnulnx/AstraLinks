@@ -1,7 +1,9 @@
 import './rankings.css'
+import { dailyHole } from './daily.js'
 import { tideline, coastalNine } from './course.js'
 const $ = (id) => document.getElementById(id)
 const official = new Map([
+  ['daily', dailyHole().course],
   ['tideline', tideline],
   ['stock', coastalNine],
 ])
@@ -22,10 +24,26 @@ async function api(path, body) {
     throw new Error(data?.error || 'Rankings unavailable. Check the game server.')
   return data
 }
+export function dailyShot(game, turn, input) {
+  return api('daily/shot', { ticket: game.ticket, turn, input })
+}
 function render(board, course) {
   const par = course.holes.reduce((n, h) => n + h.par, 0)
   $('boardInfo').textContent =
     course.holes.length + ' holes   /   Par ' + par + '   /   Best solo round per player'
+  const daily = board.date && dailyHole(Date.parse(board.date))
+  const header = $('boardDate')
+  header.textContent = daily ? 'Daily Hole  /  ' + board.date + ' UTC' : 'AstraLinks  /  All time'
+  $('boardTitle').textContent = daily ? daily.hole.name : 'World rankings'
+  if (daily) {
+    $('board').style.setProperty('--daily-art', 'url("/golf/holes/' + daily.hole.layout + '.webp")')
+    $('boardInfo').textContent =
+      'Par ' +
+      daily.hole.par +
+      '  ·  ' +
+      daily.wind.mph +
+      ' mph  ·  One attempt per player. Resets at midnight UTC.'
+  }
   const table = document.createElement('table')
   function row(items, header = false) {
     const tr = table.insertRow()
@@ -46,9 +64,11 @@ function render(board, course) {
   if (!board.rows.length) {
     const empty = document.createElement('div')
     empty.className = 'first-tee'
-    empty.textContent = 'Set the course record'
+    empty.textContent = daily ? 'First on the tee' : 'Set the course record'
     const detail = document.createElement('p')
-    detail.textContent = 'Finish a ranked round to take the first spot.'
+    detail.textContent = daily
+      ? 'Same hole, same wind for everyone today.'
+      : 'Finish a ranked round to take the first spot.'
     empty.append(detail)
     $('standings').append(empty)
   }
@@ -60,15 +80,29 @@ function render(board, course) {
       '  ·  ' +
       (best ? '#' + best.rank + '  /  Best ' + best.score : 'No ranked score yet')
     : ''
-  $('rankStart').textContent = board.name ? 'Play ranked' : 'Claim & play'
+  $('rankStart').hidden = Boolean(daily && best)
+  $('rankStart').textContent = !board.name
+    ? 'Claim & play'
+    : !daily
+      ? 'Play ranked'
+      : board.active
+        ? 'Resume daily'
+        : 'Play daily'
+  $('backup').hidden = !board.name
+  $('recover').hidden = Boolean(board.name)
+  $('dailyPractice').hidden = !daily
+  $('playerTools').hidden = false
 }
-export function rankings(menu, start) {
+export function rankings(menu, start, practice) {
   const dialog = $('board')
   let id,
+    date,
     revision = 0
   const status = $('boardStatus')
   function busy(flag) {
-    for (const el of document.querySelectorAll('#boardCourses button, #rankStart'))
+    for (const el of document.querySelectorAll(
+      '#boardCourses button, #rankStart, #playerTools button, #useCode',
+    ))
       el.disabled = flag
   }
   async function open(courseId) {
@@ -77,7 +111,10 @@ export function rankings(menu, start) {
     dialog.dataset.course = id
     for (const btn of $('boardCourses').children)
       btn.setAttribute('aria-pressed', String(btn.value === id))
-    $('rankEntry').hidden = true
+    $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = true
+    $('recoveryCode').value = ''
+    $('boardTitle').textContent = id === 'daily' ? 'Daily Hole' : 'World rankings'
+    $('boardDate').textContent = 'AstraLinks'
     $('boardInfo').textContent = ''
     $('standings').replaceChildren()
     status.textContent = 'Loading rankings…'
@@ -86,6 +123,7 @@ export function rankings(menu, start) {
     try {
       const data = await api(id)
       if (version !== revision) return
+      date = data.date
       render(data, official.get(id))
       $('rankEntry').hidden = false
       status.textContent = ''
@@ -100,10 +138,59 @@ export function rankings(menu, start) {
     btn.onclick = () => open(value)
     $('boardCourses').append(btn)
   }
+  $('daily').onclick = () => open('daily')
+  $('dailyPractice').onclick = () => {
+    dialog.close()
+    practice(dailyHole(Date.parse(date)))
+  }
   $('rankings').onclick = () => open(menu.current().id)
   $('boardClose').onclick = () => dialog.close()
   dialog.onclose = () => {
     revision++
+    $('recoveryCode').value = ''
+  }
+  const code = $('recoveryCode')
+  function showCode(value = '') {
+    $('recovery').hidden = false
+    $('recoveryLabel').textContent = value
+      ? 'Keep this code private. Restoring signs out the old device. A new code replaces the old one.'
+      : 'Enter your private recovery code'
+    $('useCode').hidden = code.readOnly = Boolean(value)
+    code.value = value
+    code.focus()
+    code.select()
+  }
+  $('cancelCode').onclick = () => {
+    $('recovery').hidden = true
+    code.value = ''
+  }
+  $('recover').onclick = () => showCode()
+  $('backup').onclick = async () => {
+    const version = revision
+    busy(true)
+    try {
+      const data = await api('backup', {})
+      if (version === revision) showCode(data.code)
+    } catch (err) {
+      if (version === revision) status.textContent = err.message
+    } finally {
+      if (version === revision) busy(false)
+    }
+  }
+  $('recovery').onsubmit = async (e) => {
+    e.preventDefault()
+    if (code.readOnly) return
+    const version = revision
+    busy(true)
+    try {
+      const data = await api('recover', { code: code.value })
+      localStorage.setItem(key, data.token)
+      if (version === revision) await open(id)
+    } catch (err) {
+      if (version === revision) status.textContent = err.message
+    } finally {
+      if (version === revision) busy(false)
+    }
   }
   $('rankEntry').onsubmit = async (e) => {
     e.preventDefault()
@@ -116,9 +203,9 @@ export function rankings(menu, start) {
         const player = await api('players', { name })
         localStorage.setItem(key, player.token)
         if (version !== revision) return
-        render({ ...player, rows: [] }, official.get(id))
+        render({ ...player, date, rows: [] }, official.get(id))
       }
-      const game = await api(id + '/start', {})
+      const game = await api(id + '/start', { date })
       if (version !== revision || !dialog.open) return
       dialog.close()
       start({ ...game, shots: [] })

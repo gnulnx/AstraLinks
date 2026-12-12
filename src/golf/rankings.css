@@ -182,3 +182,30 @@
     padding: 10px 4px;
   }
 }
+
+#board[data-course=daily] .board-top {
+  background-image: linear-gradient(95deg, #032c34 5%, #032c34b8 55%, transparent),var(--daily-art);
+}
+#board #playerTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 18px;
+  padding: 0 12px 14px;
+}
+#board #playerTools button, #board #recovery button {
+  color: #ffda84;
+  background: none;
+  border: 0;
+  font: 700 16px 'Barlow Condensed', sans-serif;
+  padding: 8px 0;
+}
+#board #playerTools button:hover { text-decoration: underline; }
+#recovery { margin: 0 18px 16px; }
+#recovery input { width: 100%; color: #073535; font: 14px var(--mono); margin-top: 6px; }
+#board #recovery #useCode { margin-right: 20px; }
+#board[data-course=daily] #boardInfo { text-transform: none; }
+#board .board-top { background-size: cover; }
+#board #boardCourses button { font-size: clamp(15px,4.2vw,19px); padding-inline: 4px; }
+#board #rankStart:disabled { opacity: .7; }

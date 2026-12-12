@@ -1,38 +1,87 @@
 # AstraLinks
 
-Browser golf on the Maine coast. Play Tideline Links or Coastal Nine, practice individual holes, build your own courses, or share a two-player round over a local network.
+Play nine holes on the Maine coast in your browser. Tee off at Stormbreak Cove, take on the Daily Hole, or try to beat a friend's score in the same wind. The local edition also includes Course Builder and two-player LAN matches.
 
-![AstraLinks clubhouse](docs/clubhouse.jpg)
+![AstraLinks at Stormbreak Cove](public/art/astralinks.jpg)
 
 ## Run locally
 
-Use Node.js 22.12+ and a WebGL 2 browser with hardware acceleration enabled.
+Install [Node.js 24 LTS](https://nodejs.org/) with npm and [Git](https://git-scm.com/). Node 22.13+ also works. Use a browser with WebGL 2 and hardware acceleration enabled. No API key, cloud account or separate database setup is required.
 
 ```sh
+git clone https://github.com/gnulnx/AstraLinks.git
+cd AstraLinks
 npm ci
 npm start
 ```
 
-Open http://127.0.0.1:3002/ for the clubhouse. For two players on a trusted LAN, select **Two-player LAN** and open the invite on the second device. The host supports one shared two-player room. Use `HOST=127.0.0.1 npm start` for local-only access or set `PORT` to change the port.
+If you downloaded a ZIP, extract it and run the last two commands in the folder containing `package.json`.
+
+Open [the clubhouse](http://127.0.0.1:3002/) or [practice Stormbreak Cove](http://127.0.0.1:3002/?practice=stormbreak). Select **Play solo**. Press **Space** three times to start your swing, set power and strike the ball. Keep the terminal open while playing. **Ctrl+C** stops the server. Run `npm start` to play again.
+
+### Local options
+
+The local server listens on all network interfaces by default. Use it on a trusted network. Set these variables before starting the game. Restart with `npm start` after changing them so the menu and server agree.
+
+| Variable | Default | What to change |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | Use `127.0.0.1` to limit access to this computer. |
+| `PORT` | `3002` | If you see `EADDRINUSE`, choose another port such as `3003` and open the printed address. |
+| `ASTRALINKS_LAN` | `1` | Set to `0` to disable **Play a friend**, shared rooms and the WebSocket endpoint. |
+| `ASTRALINKS_BUILDER` | `1` | Set to `0` to hide Course Builder and custom courses. |
+
+For example, to play on one computer with both local extras off, use this command on macOS or Linux.
+
+```sh
+HOST=127.0.0.1 ASTRALINKS_LAN=0 ASTRALINKS_BUILDER=0 npm start
+```
+
+In Windows PowerShell, set the same options in the current terminal.
+
+```powershell
+$env:HOST = '127.0.0.1'
+$env:ASTRALINKS_LAN = '0'
+$env:ASTRALINKS_BUILDER = '0'
+npm start
+```
+
+For **two players**, leave LAN enabled and connect both devices to the same network. Select **Play a friend** and open the invite on the second device. If it cannot connect, check that the invite uses the host computer’s LAN address, the firewall allows Node on your private network and the Wi-Fi allows devices to talk to each other.
+
+If startup fails on `node:sqlite`, check `node --version`, install Node 24 and run `npm ci` again. If the clubhouse loads but the course is blank, enable graphics acceleration and restart the browser.
 
 ## Play
 
-Choose **Courses** to switch courses, or **Practice** to start at any hole. Press V to fly over the hole. Use the on-screen controls or Space to time a swing. Course Builder saves to the current browser and origin.
+- **Swing** with Space or the swing button. Tap to start, again near the gold tick for power and once more at the green line for accuracy. Aim with left and right, change clubs with up and down, fly over the hole with V, and enter full screen with F.
+- **Play solo** saves one round on this device. Use Resume in the clubhouse to continue. The first stroke of another solo round replaces the save. Practice, ranked play and private matches keep their own state.
+- **Practice** lets you pick a single hole. After a round, copy or share your result, or save an illustrated scorecard. Links for Tideline practice and both built-in nine-hole courses include the wind conditions and a score to beat. Challenges are unranked. Custom courses are local to this browser and origin. Use the builder’s JSON export to transfer one.
+- **Play a friend** (local only) uses the current course or practice hole. Create a link and send it privately. The second player must select Join match. An unused link lasts 30 minutes. Both players see the same shots. Refresh in the same tab to reclaim your seat within two minutes of disconnecting. Leaving ends the match for both players. Private matches expire after 12 hours.
+- **Daily Hole** rotates through Tideline at midnight UTC. Everyone faces the same wind. Choose a public username for one official attempt per day. Each accepted swing is saved on the server, so reopening the daily board resumes play. Practice is unlimited. A link to a previous day opens unranked practice.
+- **World rankings** lists each course’s top 50 personal bests and your own rank. Tied scores share a place. Select Finish round after hole nine to post. The server replays the swing inputs against its own course and winds. Finish a ranked nine in the same tab. Reloading loses unsubmitted shots.
+
+### Profiles and saves
+
+Each server has its own rankings and player profiles. Local scores stay on your own server. Use the same browser and address when returning to a save. Switching between `localhost` and `127.0.0.1` gives you separate browser storage.
+
+Choose **Get recovery code** on the rankings board after claiming a name. Store the code privately before clearing browser data. On another device choose **Restore player**. This signs out the old browser and consumes the code. Generate a fresh code after restoring. Names and scores are public. A browser stores the player token, solo save and custom courses locally.
+
+Keep `ASTRALINKS_DATA` (default `data/`) private, writable and persistent. Back up this directory with the server stopped. The Node host uses `clubhouse.sqlite` for profiles, best scores and active tickets. On first startup it imports existing `players.json` names, token hashes and scores once, leaving the file intact. Private match snapshots live in `matches/`. Use a separate temporary data directory when testing.
+
+## Builds and hosting
+
+| Build | Solo, practice, challenges and PNG cards | Daily Hole and rankings | LAN and Course Builder |
+| --- | --- | --- | --- |
+| `npm start` (local Node host) | Yes | Local SQLite | On by default |
+| `npm run build:site` (OpenAI Sites) | Yes | Hosted D1 | Disabled |
+| `npm run build:static` (static hosting) | Yes | Disabled | Disabled |
+
+The hosted and static builds exclude the local controls even if their flags are set. Friends on different networks can share a score challenge or compete on the Daily Hole. A link works only for people who can access the host that created it.
+
+- **Local** — `npm run build` writes `dist/`. Run `node server/host.js` to serve the built game. Use `npm start` to build and serve in one step.
+- **OpenAI Sites** — `npm run build:site` writes browser assets and the Worker to `dist-site/`. In a Sites checkout use `ASTRALINKS_SITE_BUILD=1` to write `dist/client` and `dist/server`. Bind D1 as `DB` and apply the migrations in `drizzle/`. The Worker serves the clubhouse and rankings API. It stores player names, hashed credentials, round state and scores. Course files and solo saves stay in the browser. Never upload a local `data/` directory.
+- **Static** — serve `dist-static/` from the web root. Set `ASTRALINKS_PUBLIC_ORIGIN` to the destination HTTPS origin when building for absolute social preview links.
 
 ## Development
 
-- `npm run dev` starts Vite. Run the Node host alongside it for LAN play.
-- `npm test` runs game simulation, camera, animation and multiplayer tests.
-- `npx playwright install chromium` then `npm run test:browser` checks the built game.
-- `npm run build` produces `dist/`. Static hosting supports solo, practice and local course building. Multiplayer needs the WebSocket server at `/socket`. World Rankings requires the Node host.
+`npm run dev` starts Vite. Run the Node host alongside it for online features. `npm test` runs simulation, camera, rankings and multiplayer tests. Run `npx playwright install chromium` then `npm run test:browser` for browser flows. Run `npm run test:static` for the standalone game. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome. After a production build, `node scripts/social-card.mjs` regenerates the preview image from the clubhouse. Rebuild afterwards.
 
-See [asset credits](public/golf/CREDITS.txt) and [license](LICENSE).
-
-
-## World Rankings (local preview)
-
-Choose **World Rankings**, pick Tideline Links or Coastal Nine, then claim a public username and play all nine. Select **Finish round** to post. Each leaderboard shows the top 50 personal bests, plus your own rank. Tied scores share a place. Solo, practice, custom courses and LAN games stay unranked.
-
-This prototype remembers one player per browser origin with a local access token. There is no recovery or cross-device login yet. Clearing site data loses access. The host keeps names, token hashes and best scores in `data/players.json` outside the public build. Use a persistent directory via `ASTRALINKS_DATA` for a single server process. Restarting the host or starting a new ranked game invalidates an unfinished round.
-
-The server replays shots against the original course and issued winds before posting scores. It cannot distinguish a human from scripted inputs. Keep this preview on a trusted network while account recovery, abuse controls and hosted storage are pending.
+See [asset credits](public/golf/CREDITS.txt) and [license](LICENSE). All builds include LICENSES.txt with the game, Three.js and font notices.

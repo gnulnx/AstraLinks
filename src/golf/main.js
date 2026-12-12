@@ -1,4 +1,8 @@
-import { rankings, postScore } from './rankings.js'
+import { createOnline } from './online.js'
+import { dailyHole } from './daily.js'
+import { addSharing, sharedWind } from './share.js'
+import { savedSolo, saveSolo } from './progress.js'
+import { rankings, postScore, dailyShot } from './rankings.js'
 import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
@@ -23,7 +27,25 @@ import { PROTOCOL_VERSION } from '../protocol.js'
 
 const $ = (id) => document.getElementById(id),
   modal = $('modal')
-let ranked = null
+const boardsEnabled = import.meta.env.VITE_STATIC_ONLY !== '1'
+const lanEnabled = import.meta.env.VITE_LAN
+const builderEnabled = import.meta.env.VITE_BUILDER
+const params = new URLSearchParams(location.search)
+let ranked = null,
+  privateMatch = false,
+  sharedWinds = null
+$('rankings').hidden = !boardsEnabled
+$('daily').hidden = !boardsEnabled
+function refreshLobby() {
+  const saved = savedSolo()
+  $('resume').hidden = !saved
+  if (saved)
+    $('resume').textContent = 'Resume ' + saved.course.name + ' · Hole ' + (saved.round.hole + 1)
+  $('dailyName').textContent = dailyHole().hole.name
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && screen === 'lobby') refreshLobby()
+})
 let course = tideline,
   round,
   scene,
@@ -47,7 +69,7 @@ let socket = null,
   waitingForSettle = false
 let dialogKey = '',
   audioContext
-const chart=yardageMap($('radar'))
+const chart = yardageMap($('radar'))
 const display = roundDisplay($('game'), $('fullscreen'))
 const bag = clubPicker($('club'), $('clubList'), clubs, chooseClub)
 function chooseClub(index) {
@@ -103,10 +125,30 @@ function switchScreen(s) {
     resetSwing()
   }
   screen = s
-  for (const id of ['lobby', 'game', 'editor']) $(id).hidden = id !== s
+  for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game'])
+    $(id).hidden = id !== s
 }
-const menu = clubhouse(library, selection => { course = selection })
-menu.load('tideline', new URLSearchParams(location.search).get('practice'))
+let challengeTarget = null
+const menu = clubhouse(builderEnabled ? library : () => [], (selection) => {
+  course = selection
+  challengeTarget = null
+  sharedWinds = null
+})
+menu.load(
+  params.get('course') === 'stock' && !params.get('practice') ? 'stock' : 'tideline',
+  params.get('practice'),
+)
+sharedWinds = sharedWind(params, course.holes.length)
+if (sharedWinds) {
+  const target = Number(params.get('beat'))
+  if (Number.isInteger(target) && target >= 1 && target <= 12 * course.holes.length) {
+    challengeTarget = target
+    $('selectionMode').textContent =
+      'Challenge  /  Beat ' + target + (target === 1 ? ' stroke' : ' strokes')
+    $('soloLabel').textContent = 'Play challenge'
+  }
+}
+refreshLobby()
 $('routing').onclick = () => $('routeCard').showModal()
 function closeDialog() {
   if (modal.open) modal.close()
@@ -117,6 +159,7 @@ function dialog(key, kicker, title, content, actions) {
   if (modal.open && dialogKey === key) return
   dialogKey = key
   modal.classList.remove('score-sheet')
+  modal.classList.toggle('private-match', kicker === 'PRIVATE MATCH')
   $('modalKicker').textContent = kicker
   $('modalTitle').textContent = title
   $('modalBody').replaceChildren(content)
@@ -130,8 +173,7 @@ function dialog(key, kicker, title, content, actions) {
   if (!modal.open) modal.showModal()
 }
 modal.oncancel = (e) => e.preventDefault()
-const para = (text) =>
-  Object.assign(document.createElement('p'), { textContent: text })
+const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
   stopFlyover()
   const ws = socket
@@ -139,6 +181,8 @@ function leave(message = '') {
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'leave', match }))
   if (ws) ws.close()
   storeToken(null)
+  if (privateMatch) online.clear()
+  privateMatch = false
   cancelAnimationFrame(frame)
   frame = 0
   seat = -1
@@ -154,6 +198,7 @@ function leave(message = '') {
   closeDialog()
   switchScreen('lobby')
   menu.restore()
+  refreshLobby()
   $('message').textContent = message
   if (location.search) history.replaceState(null, '', location.pathname)
 }
@@ -166,42 +211,38 @@ document.querySelector('header .arc').addEventListener('click', (event) => {
     location.assign('/')
     return
   }
-  dialog(
-    'exit',
-    'ASTRALINKS',
-    'Return to the clubhouse?',
-    para('This will end your round.'),
+  dialog('exit', 'ASTRALINKS', 'Return to the clubhouse?', para(exitText()), [
     [
-      [
-        'Keep playing',
-        () => {
-          closeDialog()
-          sync()
-        },
-      ],
-      [
-        'Clubhouse',
-        () => {
-          leave()
-          location.assign('/')
-        },
-      ],
+      'Keep playing',
+      () => {
+        closeDialog()
+        sync()
+      },
     ],
-  )
+    [
+      'Clubhouse',
+      () => {
+        leave()
+        location.assign('/')
+      },
+    ],
+  ])
 })
-const openEditor = makeEditor(
-  (id) => {
-    menu.load(id)
-    switchScreen('lobby')
-    $('message').textContent = 'Course saved. Ready to tee off.'
-  },
-  () => switchScreen('lobby'),
-)
-$('builder').onclick = () => {
-  const entry = menu.current()
-  if (entry.course === tideline) openEditor(coastalNine)
-  else openEditor(entry.course, entry.course === coastalNine ? '' : entry.id)
-  switchScreen('editor')
+if (builderEnabled) {
+  const openEditor = makeEditor(
+    (id) => {
+      menu.load(id)
+      switchScreen('lobby')
+      $('message').textContent = 'Course saved. Ready to tee off.'
+    },
+    () => switchScreen('lobby'),
+  )
+  $('builder').onclick = () => {
+    const entry = menu.current()
+    if (entry.course === tideline) openEditor(coastalNine)
+    else openEditor(entry.course, entry.course === coastalNine ? '' : entry.id)
+    switchScreen('editor')
+  }
 }
 function playingSurface() {
   switchScreen('game')
@@ -220,13 +261,8 @@ function playingSurface() {
 const hole = () => course.holes[round.hole]
 const player = () => round.players[round.active]
 const canPreview = () =>
-  !flight &&
-  !waitingForSettle &&
-  !lock &&
-  round?.stage === 'play' &&
-  (!socket || phase === 'ready')
-const ownTurn = () =>
-  canPreview() && flyoverStart === null && (!socket || seat === round.active)
+  !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
+const ownTurn = () => canPreview() && flyoverStart === null && (!socket || seat === round.active)
 function updateControls() {
   $('game').classList.toggle('scouting', Boolean(round && flyoverStart !== null))
   $('game').classList.toggle('tracking', Boolean(round && flight))
@@ -240,13 +276,15 @@ function updateControls() {
   if ($('club').disabled) bag.close()
   const flyoverButton = $('flyover')
   flyoverButton.disabled = !canPreview() || Boolean(swingState)
-  flyoverButton.querySelector('span').textContent = flyoverStart === null ? 'Fly over hole' : 'End flyover'
+  flyoverButton.querySelector('span').textContent =
+    flyoverStart === null ? 'Fly over hole' : 'End flyover'
 }
 function stopFlyover() {
   if (flyoverStart === null) return
   flyoverStart = null
   updateControls()
-  if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({preventScroll:true})
+  if (document.activeElement === $('flyover') && ownTurn())
+    $('swing').focus({ preventScroll: true })
 }
 function aimChange(degrees) {
   aim += (degrees * Math.PI) / 180
@@ -258,8 +296,8 @@ function updateSwing(position = CENTER, shownPower = suggestedPower) {
   if (meter.dataset.phase !== phase) {
     meter.dataset.phase = phase
     const [label, hint, action] = {
-      idle: ['Swing timing', 'Space or tap to start', 'Start swing'],
-      power: ['Backswing', 'Press again to set power', 'Set power'],
+      idle: ['Swing timing', 'Tap / Space · Gold then green', 'Start swing'],
+      power: ['Backswing', 'Set power at the gold tick', 'Set power'],
       strike: ['Downswing', 'Press at the green line', 'Strike ball'],
     }[phase]
     $('swingPhase').textContent = label
@@ -277,33 +315,38 @@ function resetSwing(hint) {
   updateControls()
 }
 function suggestPower() {
-  const { ball } = player(), h = hole()
+  const { ball } = player(),
+    h = hole()
   const rise = scene.elevationAt(h.pin) - scene.elevationAt(ball)
   const yards = playingDistance(distance(ball, h.pin), rise, clubs[club])
   const full = range(h, ball, clubs[club])
   const puttYards = playingDistance(distance(ball, h.pin), rise, clubs[5])
   puttScale = puttMeter(puttYards, range(h, ball, clubs[5]))
-  suggestedPower = club === 5 ? puttScale.suggested : Math.max(.03, Math.min(1, yards / full))
+  suggestedPower = club === 5 ? puttScale.suggested : Math.max(0.03, Math.min(1, yards / full))
   $('powerTarget').style.left = (CENTER + (1 - CENTER) * suggestedPower) * 100 + '%'
 }
 function readout() {
-  const degrees = Math.round(
-    ((aim - bearing(player().ball, hole().pin)) * 180) / Math.PI,
-  )
+  const degrees = Math.round(((aim - bearing(player().ball, hole().pin)) * 180) / Math.PI)
   $('angle').value = ((degrees + 540) % 360) - 180 + '°'
   const wind = windAt(round)
   const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
-  const direction = compass[(Math.round(wind.heading * 4 / Math.PI) + 8) % 8]
+  const direction = compass[(Math.round((wind.heading * 4) / Math.PI) + 8) % 8]
   $('wind').textContent = wind.mph + ' mph toward ' + direction
   $('windArrow').style.transform = 'rotate(' + (wind.heading - aim) + 'rad)'
   if (!flight) {
-    const ball = player().ball, h = hole()
-    const ranges = clubs.map(c => range(h, ball, c))
+    const ball = player().ball,
+      h = hole()
+    const ranges = clubs.map((c) => range(h, ball, c))
     ranges[5] *= puttScale.maximum
     bag.select(club, ranges)
     const yards = ranges[club]
-    chart.aim(h,ball,aim,yards,club===5)
-    $('radar').setAttribute('aria-label',club===5?'Green with downhill arrows and straight putt line':'Full '+clubs[club].name+' line, '+Math.round(yards)+' yards without wind')
+    chart.aim(h, ball, aim, yards, club === 5)
+    $('radar').setAttribute(
+      'aria-label',
+      club === 5
+        ? 'Green with downhill arrows and straight putt line'
+        : 'Full ' + clubs[club].name + ' line, ' + Math.round(yards) + ' yards without wind',
+    )
   }
 }
 function refresh(reset = true) {
@@ -324,55 +367,77 @@ function refresh(reset = true) {
     resetSwing()
   }
   readout()
-  $('courseLabel').textContent = isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
+  $('courseLabel').textContent = isCoastal(h)
+    ? 'TIDELINE LINKS  /  MAINE'
+    : course.name.toUpperCase()
   $('holeLabel').textContent = h.name
-  $('holeStats').textContent = course.holes.length === 1 && Number.isInteger(course.practice)
-    ? 'HOLE ' + String(course.practice).padStart(2,'0') + '  /  PRACTICE  ·  PAR ' + h.par
-    :
-    'HOLE ' +
-    String(round.hole + 1).padStart(2, '0') +
-    ' / ' +
-    String(course.holes.length).padStart(2, '0') +
-    '   ·   PAR ' +
-    h.par
+  $('holeStats').textContent =
+    course.holes.length === 1 && Number.isInteger(course.practice)
+      ? 'HOLE ' + String(course.practice).padStart(2, '0') + '  /  PRACTICE  ·  PAR ' + h.par
+      : 'HOLE ' +
+        String(round.hole + 1).padStart(2, '0') +
+        ' / ' +
+        String(course.holes.length).padStart(2, '0') +
+        '   ·   PAR ' +
+        h.par
   $('ownership').classList.toggle('solo', !socket && !ranked)
   $('ownership').textContent = flight
     ? 'BALL IN PLAY'
     : socket
-      ? (seat === round.active ? 'YOUR TURN · ' : 'WATCHING · ') +
-        'P' +
-        (round.active + 1)
-      : ranked ? 'RANKED ROUND' : 'SOLO ROUND'
+      ? (seat === round.active ? 'YOUR TURN · ' : 'WATCHING · ') + 'P' + (round.active + 1)
+      : ranked?.id === 'daily'
+        ? 'DAILY HOLE'
+        : ranked
+          ? 'RANKED ROUND'
+          : 'SOLO ROUND'
   $('shotStats').textContent = flight
     ? 'Following shot'
     : 'Stroke ' +
       (p.strokes + 1) +
       ' · ' +
-      (d<10?d.toFixed(1):Math.round(d)) +
+      (d < 10 ? d.toFixed(1) : Math.round(d)) +
       ' yd · ' +
       lie(h, p.ball)
-  const yardsUp = club===5 ? Math.round(rise*36) : Math.round(rise)
-  $('elevation').textContent = flight || !yardsUp ? '' : Math.abs(yardsUp) + (club===5?' in ':' yd ') + (yardsUp > 0 ? 'uphill' : 'downhill')
+  const yardsUp = club === 5 ? Math.round(rise * 36) : Math.round(rise)
+  $('elevation').textContent =
+    flight || !yardsUp
+      ? ''
+      : Math.abs(yardsUp) + (club === 5 ? ' in ' : ' yd ') + (yardsUp > 0 ? 'uphill' : 'downhill')
   $('lastShot').textContent = flight ? '' : round.last
   if (!ownTurn() && swingState) resetSwing()
   updateControls()
-
 }
 function showCard() {
-  const done = round.stage === 'finished'
+  const practice = course.practice && !socket && round.players.length === 1
+  const daily = ranked?.id === 'daily'
+  const done = round.stage === 'finished' || practice
   const { wrap, art } = scorecard(course, round)
-  if (!done && socket && seat === 1)
-    wrap.append(para('Player 1 advances the round.'))
-  if (done && ranked) postScore(wrap, ranked, round)
+  if (!done && socket && seat === 1) wrap.append(para('Player 1 advances the round.'))
+  if (done && daily) {
+    const info = para(
+      ranked.result.name + '  ·  Daily rank #' + ranked.result.rank + '  ·  ' + ranked.date,
+    )
+    info.className = 'posted'
+    wrap.append(info)
+  } else if (done && ranked) {
+    round.winds = ranked.winds
+    postScore(wrap, ranked, round)
+  }
+  if (done && round.target) {
+    const total = round.players[0].scores.reduce((a, b) => a + b, 0)
+    const message =
+      total < round.target ? 'Challenge won' : total === round.target ? 'Tied' : 'Try again'
+    wrap.append(para(message + '  ·  Your score ' + total + '  /  Target ' + round.target))
+  }
+  if (done && round.players.length === 1)
+    addSharing(wrap, course, round, daily ? ranked.date : null)
   const actions = done
     ? [['Clubhouse', () => leave()]]
     : socket && seat === 1
       ? []
       : [
           [
-            round.hole === course.holes.length - 1
-              ? 'Finish round'
-              : 'Next hole',
+            round.hole === course.holes.length - 1 ? 'Finish round' : 'Next hole',
             () => {
               if (socket) {
                 send({ type: 'next' })
@@ -380,6 +445,11 @@ function showCard() {
               }
               nextHole(course, round)
               if (ranked) round.wind = ranked.winds[round.hole]
+              if (isSoloRound()) {
+                round.winds[round.hole] ??= round.wind
+                round.wind = round.winds[round.hole]
+                saveSolo(course, round)
+              }
               closeDialog()
               sync()
             },
@@ -387,13 +457,48 @@ function showCard() {
         ]
   if (done && ranked) {
     const id = ranked.id
-    actions.unshift(['Rankings', () => { leave(); openBoard(id) }])
+    actions.unshift([
+      'Rankings',
+      () => {
+        leave()
+        openBoard(id)
+      },
+    ])
   }
-  if (!done) actions.push(['Leave round', () => leave()])
+  if (practice) {
+    actions.unshift([
+      'Play again',
+      () => {
+        closeDialog()
+        startSolo(null)
+      },
+    ])
+    if (course.holes[0].layout)
+      actions.splice(1, 0, [
+        'Play nine',
+        () => {
+          closeDialog()
+          menu.load('tideline')
+          startSolo(null)
+        },
+      ])
+  }
+  if (done && daily)
+    actions.splice(1, 0, [
+      'Practice',
+      () => {
+        const challenge = dailyHole(Date.parse(ranked.date))
+        leave()
+        practiceDaily(challenge)
+      },
+    ])
+  if (!done) actions.push([isSoloRound() ? 'Save & leave' : 'Leave round', () => leave()])
   dialog(
     'card' + round.turn + done,
-    course.name + (course.practice ? '  /  Practice' : '  /  Scorecard'),
-    done ? 'Round complete' : hole().name,
+    daily
+      ? 'DAILY HOLE  /  ' + ranked.date
+      : course.name + (course.practice ? '  /  Practice' : '  /  Scorecard'),
+    done && !daily && !practice ? 'Round complete' : hole().name,
     wrap,
     actions,
   )
@@ -406,7 +511,7 @@ function sync() {
   if (socket && phase === 'offline') {
     dialog(
       'offline',
-      'LAN ROUND',
+      privateMatch ? 'PRIVATE MATCH' : 'LAN ROUND',
       'Connection paused',
       para('Waiting for the other player to reconnect.'),
       [['Leave round', () => leave()]],
@@ -417,7 +522,7 @@ function sync() {
     showCard()
     return
   }
-  if (!['exit', 'help'].includes(dialogKey)) closeDialog()
+  if (!['exit', 'help', 'dailyError'].includes(dialogKey)) closeDialog()
 }
 function animate(now) {
   frame = 0
@@ -440,7 +545,7 @@ function animate(now) {
   if (flight) {
     fraction = playbackFraction(shot, elapsed)
     ball = sampleShot(shot, fraction)
-    chart.follow(hole(),shot,ball)
+    chart.follow(hole(), shot, ball)
     direction = flight.shot.aim
     mode = 'flight'
     if (fraction >= 1) {
@@ -456,7 +561,14 @@ function animate(now) {
     }
   }
   scene.render(ball, direction, now / 1000, {
-    mode, wind: windAt(round), flyover, shot, fraction, club, swingState, elapsed,
+    mode,
+    wind: windAt(round),
+    flyover,
+    shot,
+    fraction,
+    club,
+    swingState,
+    elapsed,
   })
   frame = requestAnimationFrame(animate)
 }
@@ -495,8 +607,8 @@ function swing() {
   if (timing.expired) return resetSwing('Timing window missed. Start again.')
   if (swingState.phase === 'power') {
     const { meter } = swingState
-    const pull = Math.max(.01, timing.pull)
-    const power = meter ? Math.max(.001, timing.power) : pull
+    const pull = Math.max(0.01, timing.pull)
+    const power = meter ? Math.max(0.001, timing.power) : pull
     swingState = { phase: 'strike', start: now, power, pull, meter }
     updateSwing(swingTiming(swingState, now).position, pull)
     return
@@ -504,7 +616,7 @@ function swing() {
   const input = { type: 'swing', aim, club, spin, power: swingState.power, timing: timing.error }
   // Lock in the player's timing now, but start the shot and sound together
   // on the first rendered contact frame, including very early strikes.
-  const release = 74 + Math.max(0, STRIKE_MS - (now - swingState.start)) * .32
+  const release = 74 + Math.max(0, STRIKE_MS - (now - swingState.start)) * 0.32
   swingState = { ...swingState, input, release, contact: now + release }
 }
 function strike(input, now) {
@@ -517,23 +629,89 @@ function strike(input, now) {
     refresh(false)
     return
   }
+  if (ranked?.id === 'daily') {
+    submitDaily(ranked, round.turn, input)
+    return
+  }
   const shot = takeShot(course, round, input)
   if (shot) {
     if (ranked) ranked.shots.push(input)
+    else if (isSoloRound()) saveSolo(course, round)
     flight = { shot, start: now }
     refresh(false)
   }
 }
-const openBoard = rankings(menu, (game) => {
-  menu.load(game.id)
-  startSolo(game)
-})
+async function submitDaily(game, turn, input) {
+  lock = true
+  updateControls()
+  $('lastShot').textContent = 'Saving swing…'
+  try {
+    const saved = await dailyShot(game, turn, input)
+    if (ranked !== game) return
+    const shot = takeShot(course, round, saved.last)
+    round = saved.round
+    ranked = saved
+    lock = false
+    flight = { shot, start: performance.now() }
+    refresh(false)
+  } catch (error) {
+    if (ranked !== game) return
+    dialog('dailyError', 'DAILY HOLE', 'Swing not confirmed', para(error.message), [
+      [
+        'Retry',
+        () => {
+          closeDialog()
+          submitDaily(game, turn, input)
+        },
+      ],
+      ['Clubhouse', () => leave()],
+    ])
+  }
+}
+function practiceDaily(challenge) {
+  menu.load('tideline', challenge.hole.layout)
+  sharedWinds = [challenge.wind]
+  startSolo(null)
+}
+const openBoard = rankings(
+  menu,
+  (game) => {
+    if (game.id === 'daily') course = dailyHole(Date.parse(game.date)).course
+    else menu.load(game.id)
+    startSolo(game, game.round)
+  },
+  practiceDaily,
+)
+
+function isSoloRound() {
+  return round && !ranked && !socket && !course.practice && round.players.length === 1
+}
+function exitText() {
+  if (socket) return 'Leaving closes the round for both players.'
+  if (ranked?.id === 'daily') return 'Resume from Daily Hole before midnight UTC.'
+  if (isSoloRound() && !round.turn && savedSolo())
+    return 'Your previous solo save is still available in the clubhouse.'
+  if (isSoloRound() && saveSolo(course, round))
+    return 'Resume this solo round from the clubhouse. A new solo round replaces this save after its first shot.'
+  return 'Your current scorecard will close.'
+}
+$('resume').onclick = () => {
+  const saved = savedSolo()
+  if (!saved) return refreshLobby()
+  course = saved.course
+  startSolo(null, saved.round)
+}
 $('solo').onclick = () => startSolo(null)
-function startSolo(game) {
+function startSolo(game, previous) {
   if (!playingSurface()) return
   ranked = game
-  round = newRound(course)
-  if (ranked) round.wind = ranked.winds[0]
+  round = previous || newRound(course)
+  if (ranked) round.wind = ranked.winds[round.hole]
+  else if (!previous) {
+    round.target = challengeTarget
+    round.winds = sharedWinds || [round.wind]
+    round.wind = round.winds[0]
+  }
   loadedHole = -1
   sync()
 }
@@ -549,26 +727,16 @@ $('flyover').onclick = () => {
   }
 }
 $('exitGame').onclick = () =>
-  dialog(
-    'exit',
-    'CLUBHOUSE',
-    'Leave this round?',
-    para(
-      socket
-        ? 'Leaving closes the round for both players.'
-        : 'Your current scorecard will close.',
-    ),
+  dialog('exit', 'CLUBHOUSE', 'Leave this round?', para(exitText()), [
     [
-      [
-        'Keep playing',
-        () => {
-          closeDialog()
-          sync()
-        },
-      ],
-      ['Leave round', () => leave()],
+      'Keep playing',
+      () => {
+        closeDialog()
+        sync()
+      },
     ],
-  )
+    ['Leave round', () => leave()],
+  ])
 document.addEventListener('keydown', (e) => {
   if (screen !== 'game' || modal.open) return
   if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -597,7 +765,11 @@ document.addEventListener('keydown', (e) => {
   }
   if (!ownTurn()) return
   const active = document.activeElement
-  if (e.code === 'Space' && active?.id !== 'flyover' && !['SELECT', 'INPUT'].includes(active?.tagName)) {
+  if (
+    e.code === 'Space' &&
+    active?.id !== 'flyover' &&
+    !['SELECT', 'INPUT'].includes(active?.tagName)
+  ) {
     e.preventDefault()
     if (!e.repeat) swing()
   } else if (e.key === 'Escape' && swingState) {
@@ -616,52 +788,63 @@ document.addEventListener('keydown', (e) => {
 window.addEventListener('blur', () => {
   if (swingState) resetSwing()
 })
-function connect(token = storedToken()) {
+const online =
+  lanEnabled &&
+  createOnline({
+    dialog,
+    closeDialog,
+    getCourse: () => course,
+    connect: (join) => connect(null, join),
+    leave,
+  })
+function connect(token = storedToken(), privateJoin = null) {
+  privateMatch = Boolean(privateJoin)
   phase = 'waiting'
   lock = false
   invite = ''
   loadedHole = -1
   dialog(
     'connect',
-    'LAN ROUND',
+    privateMatch ? 'PRIVATE MATCH' : 'LAN ROUND',
     'Connecting…',
     para('Joining the round.'),
     [['Cancel', () => leave()]],
   )
   const ws = new WebSocket(
-    (location.protocol === 'https:' ? 'wss:' : 'ws:') +
-      '//' +
-      location.host +
-      '/socket',
+    (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/socket',
   )
   socket = ws
+  const handshake = privateMatch ? setTimeout(() => ws.close(), 10000) : null
   ws.onopen = () =>
     ws.send(
       JSON.stringify({
         type: 'join',
         protocol: PROTOCOL_VERSION,
         game: 'golf',
-        token,
-        course: token ? undefined : course,
+        ...(privateJoin || { token, course: token ? undefined : course }),
       }),
     )
   ws.onmessage = (e) => {
     if (socket !== ws) return
     const m = JSON.parse(e.data)
     if (m.type === 'seat') {
+      clearTimeout(handshake)
       seat = m.seat
       match = m.match
       course = m.course
       invite = m.invite
-      storeToken(m.token)
+      if (privateMatch) online.seat(m)
+      else storeToken(m.token)
       return
     }
     if (m.type === 'ended' && m.reason === 'finished') {
       socket = null
+      if (privateMatch) online.clear()
       storeToken(null)
       return
     }
     if (m.type === 'ended' || m.type === 'full' || m.type === 'replaced') {
+      if (privateMatch) return leave(online.message(m))
       const msg =
         m.type === 'full'
           ? 'Both golf seats are occupied.'
@@ -677,37 +860,32 @@ function connect(token = storedToken()) {
     phase = m.phase
     lock = false
     if (!m.round) {
+      if (privateMatch) return online.waiting()
       const wrap = document.createElement('div')
-      wrap.append(
-        para(
-          'Open this address on a second computer connected to the same network.',
-        ),
-      )
+      wrap.append(para('Open this address on a second computer connected to the same network.'))
       const field = document.createElement('input')
       field.readOnly = true
       field.value = invite
       field.setAttribute('aria-label', 'LAN invite address')
       field.onclick = () => field.select()
       wrap.append(field)
-      dialog('waiting', 'LAN ROUND', 'Waiting on the tee', wrap, [
-        ['Leave round', () => leave()],
-      ])
+      dialog('waiting', 'LAN ROUND', 'Waiting on the tee', wrap, [['Leave round', () => leave()]])
       return
     }
     if (!playingSurface()) return
     round = m.round
     waitingForSettle = Boolean(m.shot)
-    flight = m.shot
-      ? { shot: m.shot, start: performance.now() - m.elapsed }
-      : null
+    flight = m.shot ? { shot: m.shot, start: performance.now() - m.elapsed } : null
     sync()
   }
   ws.onclose = () => {
+    clearTimeout(handshake)
     if (socket !== ws) return
     socket = null
     flight = null
     waitingForSettle = false
     lock = true
+    if (privateMatch) return online.disconnected()
     const saved = storedToken()
     dialog(
       'lost',
@@ -721,5 +899,20 @@ function connect(token = storedToken()) {
     )
   }
 }
-$('lan').onclick = () => connect()
-if (new URLSearchParams(location.search).has('lan') || storedToken()) connect()
+if (lanEnabled) $('lan').onclick = online.open
+if (!(lanEnabled && online.restore())) {
+  if (lanEnabled && (params.has('lan') || storedToken())) connect()
+  else if (boardsEnabled && params.has('daily')) {
+    const date = params.get('daily')
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+      Number.isFinite(Date.parse(date)) &&
+      date < dailyHole().date
+    ) {
+      const archived = dailyHole(Date.parse(date))
+      menu.load('tideline', archived.hole.layout)
+      sharedWinds = [archived.wind]
+      $('selectionMode').textContent = 'Daily practice  /  ' + date
+    } else openBoard('daily')
+  }
+}

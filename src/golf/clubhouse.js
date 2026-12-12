@@ -26,7 +26,7 @@ const catalog = [
 ]
 export function clubhouse(library, onSelect) {
   const chooser = $('chooser')
-  const actions = Array.from(document.querySelectorAll('.arcade-list button'))
+  const actions = Array.from(document.querySelectorAll('.arcade-list button:not([hidden])'))
   let entries,
     selected,
     holeIndex,
@@ -44,7 +44,7 @@ export function clubhouse(library, onSelect) {
       : stats(course)
     $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : art) + '")'
     $('routing').hidden = course !== tideline
-    $('soloLabel').textContent = h ? 'Practice solo' : 'Play solo'
+    $('soloLabel').textContent = h ? (h.layout === 'stormbreak' ? 'Play Stormbreak' : 'Practice solo') : 'Play solo'
     onSelect(h ? { name: course.name, practice: holeIndex + 1, holes: [h] } : course)
   }
   function load(id, layout) {
