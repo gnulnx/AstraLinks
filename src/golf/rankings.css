@@ -209,3 +209,32 @@
 #board .board-top { background-size: cover; }
 #board #boardCourses button { font-size: clamp(15px,4.2vw,19px); padding-inline: 4px; }
 #board #rankStart:disabled { opacity: .7; }
+
+/* The first tee asks for a nickname without putting a scoreboard in the way. */
+#board.rank-intro { width: min(470px, 94vw); }
+.rank-intro :is(#boardCourses, .board-paper),
+#board.restoring :is(#rankEntry, #playerTools) { display: none !important; }
+#board .board-top { padding-right: 56px; }
+#board .board-top small { text-transform: uppercase; }
+#boardClose { color: #fff8db; }
+#board.rank-intro #rankEntry { display: grid; gap: 20px; padding: 22px 24px 10px; }
+#board.rank-intro #claim { max-width: none; }
+#claim label { font: italic 800 24px/1 var(--title); letter-spacing: .01em; }
+.rank-intro #claim label { font-size: 29px; }
+#claim #nicknameInfo { color: #fff6da; font: 16px/1.3 Barlow, sans-serif; margin: 8px 0 12px; }
+#claim input, #recovery input { background: #fffaeb; padding: 11px 12px; border: 0; }
+#claim #nicknameRules { font: 14px Barlow, sans-serif; }
+#board.rank-intro #rankStart { font-size: 22px; width: 100%; }
+#board:not(.rank-intro) #rankEntry:has(#claim[hidden] + #myRank[hidden]) { justify-content: center; }
+#board #playerTools:not(:has(button:not([hidden]))) { display: none; }
+#board #recovery { padding-top: 18px; }
+#board #recovery label { font: 16px/1.3 Barlow, sans-serif; text-transform: none; }
+#board #recovery button { padding-block: 12px; }
+@media (max-height: 500px) {
+  #board .board-top { padding-block: 9px; }
+  #board .board-top h2 { font-size: 28px; }
+  #board.rank-intro #rankEntry { padding: 12px 20px 4px; gap: 8px; }
+  #board.rank-intro #claim label { font-size: 22px; }
+  #claim #nicknameInfo { font-size: 15px; margin-block: 4px 7px; }
+  #board #playerTools { padding-bottom: 5px; }
+}

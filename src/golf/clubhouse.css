@@ -681,7 +681,7 @@ body:has(#lobby:not([hidden])) .cab {
     height: 32px;
   }
 }
-@media (max-height: 590px) and (min-width: 610px) {
+@media (max-height: 590px) and (min-width: 530px) and (orientation: landscape) {
   body:has(#lobby:not([hidden])) header {
     height: 42px;
   }
@@ -726,8 +726,14 @@ body:has(#lobby:not([hidden])) .cab {
     font-size: 10px;
   }
   #routing {
+    position: static;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid #fff5;
     font-size: 14px;
+    width: 100%;
   }
+  #selection:has(#routing:not([hidden])) h2 { max-width: 100%; }
   #vista {
     background-position: 50% 60%;
   }
@@ -823,10 +829,10 @@ body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: 
   #daily strong { display: none; }
   #daily svg { width: 18px; }
 }
-@media (max-height: 590px) and (min-width: 610px) {
+@media (max-height: 590px) and (min-width: 530px) and (orientation: landscape) {
   #daily { font-size: 16px; padding: 5px 9px; }
 }
-@media (max-width: 540px) and (max-height: 720px) {
+@media (max-width: 540px) and (max-height: 720px) and (orientation: portrait) {
   #lobby { padding: 54px 0 8px; gap: 10px; }
   .title-side { gap: 5.4svh; }
   .arcade-list { gap: 6px; width: 71vw; }
@@ -835,4 +841,27 @@ body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: 
   #selection h2 { font-size: 22px; margin: 3px 0; }
   #selection small, #details { font-size: 9px; }
   #routing { font-size: 12px; margin: 0; padding: 6px 0; }
+}
+
+/* Local play adds LAN and the editor to the same menu. */
+.arcade-list:has(button:nth-child(6)) {
+  gap: clamp(4px, .85svh, 10px);
+}
+.arcade-list:has(button:nth-child(6)) button {
+  height: clamp(36px, 6.35svh, 80px);
+}
+@media (min-width: 761px) and (min-aspect-ratio: 4/5) and (min-height: 591px) {
+  .title-side:has(.arcade-list button:nth-child(6)) {
+    padding-block: clamp(64px, 10svh, 83px) 54px;
+  }
+  .title-side:has(.arcade-list button:nth-child(6)) .logotype {
+    font-size: min(7.1vw, 10.4svh, 132px);
+    margin-bottom: 5svh;
+  }
+}
+@media (max-height: 590px) and (min-width: 530px) and (orientation: landscape) {
+  .title-side:has(.arcade-list button:nth-child(6)) { padding-block: 47px 8px; }
+  .title-side:has(.arcade-list button:nth-child(6)) .logotype { margin-bottom: 4svh; }
+  .arcade-list:has(button:nth-child(6)) { width: max(34vw, 190px); }
+  .arcade-list:has(button:nth-child(6)) button { height: clamp(26px, 8svh, 48px); }
 }

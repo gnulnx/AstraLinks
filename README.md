@@ -17,7 +17,7 @@ npm start
 
 If you downloaded a ZIP, extract it and run the last two commands in the folder containing `package.json`.
 
-Open [the clubhouse](http://127.0.0.1:3002/) or [practice Stormbreak Cove](http://127.0.0.1:3002/?practice=stormbreak). Select **Play solo**. Press **Space** three times to start your swing, set power and strike the ball. Keep the terminal open while playing. **Ctrl+C** stops the server. Run `npm start` to play again.
+Open [the clubhouse](http://127.0.0.1:3002/) or [practice Stormbreak Cove](http://127.0.0.1:3002/?practice=stormbreak). Select **Quick Play**. Press **Space** three times to start your swing, set power and strike the ball. Keep the terminal open while playing. **Ctrl+C** stops the server. Run `npm start` to play again.
 
 ### Local options
 
@@ -52,17 +52,18 @@ If startup fails on `node:sqlite`, check `node --version`, install Node 24 and r
 ## Play
 
 - **Swing** with Space or the swing button. Tap to start, again near the gold tick for power and once more at the green line for accuracy. Aim with left and right, change clubs with up and down, fly over the hole with V, and enter full screen with F.
-- **Play solo** saves one round on this device. Use Resume in the clubhouse to continue. The first stroke of another solo round replaces the save. Practice, ranked play and private matches keep their own state.
+- **Quick Play** saves one round on this device. Use Resume in the clubhouse to continue. The first stroke of another solo round replaces the save. Practice, ranked play and private matches keep their own state.
 - **Practice** lets you pick a single hole. After a round, copy or share your result, or save an illustrated scorecard. Links for Tideline practice and both built-in nine-hole courses include the wind conditions and a score to beat. Challenges are unranked. Custom courses are local to this browser and origin. Use the builder’s JSON export to transfer one.
 - **Play a friend** (local only) uses the current course or practice hole. Create a link and send it privately. The second player must select Join match. An unused link lasts 30 minutes. Both players see the same shots. Refresh in the same tab to reclaim your seat within two minutes of disconnecting. Leaving ends the match for both players. Private matches expire after 12 hours.
-- **Daily Hole** rotates through Tideline at midnight UTC. Everyone faces the same wind. Choose a public username for one official attempt per day. Each accepted swing is saved on the server, so reopening the daily board resumes play. Practice is unlimited. A link to a previous day opens unranked practice.
-- **World rankings** lists each course’s top 50 personal bests and your own rank. Tied scores share a place. Select Finish round after hole nine to post. The server replays the swing inputs against its own course and winds. Finish a ranked nine in the same tab. Reloading loses unsubmitted shots.
+- **Daily Hole** rotates through Tideline at midnight UTC. Everyone faces the same wind. Choose a public nickname for one official attempt per day. Each accepted swing is saved on the server, so reopening the daily board resumes play. Practice is unlimited. A link to a previous day opens unranked practice.
+- **Play Ranked** starts a nine-hole competition on the selected built-in course. Pick a public nickname the first time. Returning players go straight to the tee.
+- **Leaderboard** lists each course’s top 50 personal bests and your own rank. Tied scores share a place. Select Finish round after hole nine to post. The server replays the swing inputs against its own course and winds. Finish a ranked nine in the same tab. Reloading loses unsubmitted shots.
 
 ### Profiles and saves
 
 Each server has its own rankings and player profiles. Local scores stay on your own server. Use the same browser and address when returning to a save. Switching between `localhost` and `127.0.0.1` gives you separate browser storage.
 
-Choose **Get recovery code** on the rankings board after claiming a name. Store the code privately before clearing browser data. On another device choose **Restore player**. This signs out the old browser and consumes the code. Generate a fresh code after restoring. Names and scores are public. A browser stores the player token, solo save and custom courses locally.
+Choose **Get recovery code** on the rankings board after choosing a nickname. Store the code privately before clearing browser data. On another device, open **Leaderboard**, select **Have a recovery code?** and enter the code. This signs out the old browser and consumes the code. Generate a fresh code after restoring. Names and scores are public. A browser stores the player token, solo save and custom courses locally.
 
 Keep `ASTRALINKS_DATA` (default `data/`) private, writable and persistent. Back up this directory with the server stopped. The Node host uses `clubhouse.sqlite` for profiles, best scores and active tickets. On first startup it imports existing `players.json` names, token hashes and scores once, leaving the file intact. Private match snapshots live in `matches/`. Use a separate temporary data directory when testing.
 

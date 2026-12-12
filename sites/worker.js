@@ -68,7 +68,7 @@ export async function rankings(request, db, route) {
     ).first()
     return row
       ? reply({ name: row.name, token }, 201)
-      : fail('That username is taken. Try another.', 409)
+      : fail('That nickname is taken. Try another.', 409)
   }
   if (write && route === 'recover') {
     const token = secret()

@@ -59,7 +59,11 @@
           <nav class="arcade-list" aria-label="Golf main menu">
             <button id="solo">
               <svg viewBox="0 0 32 32"><circle cx="16" cy="10" r="8"/><path d="M9 20h14l-5 4-2 7-2-7z"/></svg>
-              <span id="soloLabel">Play solo</span>
+              <span id="soloLabel">Quick play</span>
+            </button>
+            <button id="playRanked" aria-haspopup="dialog">
+              <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m16 1 5 10 11 1-8 8 2 11-10-5-10 5 2-11-8-8 11-1z"/></svg>
+              Play ranked
             </button>
             <!-- local:lan --><button id="lan">
               <svg viewBox="0 0 32 32"><circle cx="11" cy="10" r="6"/><circle cx="23" cy="12" r="5"/><path d="M1 27q0-9 10-9t10 9zm20-7q9-2 10 7h-8z"/></svg>
@@ -75,7 +79,7 @@
             </button>
             <button id="rankings" aria-haspopup="dialog">
               <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M8 4h16v7q0 10-8 10T8 11ZM8 7H3q0 9 6 9m15-9h5q0 9-6 9M16 21v6m-7 1h14"/></svg>
-              World rankings
+              Leaderboard
             </button>
             <!-- local:builder --><button id="builder">
               <svg viewBox="0 0 32 32"><path d="m2 30 2-9 15-15 7 7-15 15zm19-26 3-3q2-1 6 4t-2 6zM5 26l2 1 2-1-4-4Z" fill-rule="evenodd"/></svg>
@@ -95,8 +99,8 @@
         <dialog id="board" aria-labelledby="boardTitle">
           <div class="board-top">
             <small id="boardDate">AstraLinks &nbsp; / &nbsp; All time</small>
-            <h2 id="boardTitle">World rankings</h2>
-            <button id="boardClose" aria-label="Close rankings">×</button>
+            <h2 id="boardTitle">Leaderboard</h2>
+            <button id="boardClose" aria-label="Close">×</button>
           </div>
           <div id="boardCourses" aria-label="Ranked courses"></div>
           <section class="board-paper">
@@ -105,16 +109,17 @@
           </section>
           <form id="rankEntry">
             <div id="claim">
-              <label for="handle">Choose a public username</label>
-              <input id="handle" placeholder="Your username" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-              <p>3–16 letters, numbers or underscores. Your name and scores are public. Save a recovery code from this board to switch devices.</p>
+              <label for="handle">Pick a nickname</label>
+              <p id="nicknameInfo">Your nickname and best score will appear on the public leaderboard.</p>
+              <input id="handle" aria-describedby="nicknameInfo nicknameRules" placeholder="e.g. BirdieBee" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+              <p id="nicknameRules">3–16 letters, numbers or underscores</p>
             </div>
             <div id="myRank" hidden></div>
             <button id="rankStart">Play ranked</button>
           </form>
           <div id="playerTools" hidden>
             <button id="backup" type="button">Get recovery code</button>
-            <button id="recover" type="button">Restore player</button>
+            <button id="recover" type="button">Have a recovery code?</button>
             <button id="dailyPractice" type="button">Practice today’s hole</button>
           </div>
           <form id="recovery" hidden>

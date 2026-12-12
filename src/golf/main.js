@@ -159,7 +159,7 @@ function dialog(key, kicker, title, content, actions) {
   if (modal.open && dialogKey === key) return
   dialogKey = key
   modal.classList.remove('score-sheet')
-  modal.classList.toggle('private-match', kicker === 'PRIVATE MATCH')
+  modal.classList.add('club-dialog')
   $('modalKicker').textContent = kicker
   $('modalTitle').textContent = title
   $('modalBody').replaceChildren(content)
@@ -172,7 +172,10 @@ function dialog(key, kicker, title, content, actions) {
   }
   if (!modal.open) modal.showModal()
 }
-modal.oncancel = (e) => e.preventDefault()
+modal.oncancel = (e) => {
+  e.preventDefault()
+  if (dialogKey === 'exit') $('modalActions').firstElementChild.click()
+}
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
   stopFlyover()
@@ -211,22 +214,7 @@ document.querySelector('header .arc').addEventListener('click', (event) => {
     location.assign('/')
     return
   }
-  dialog('exit', 'ASTRALINKS', 'Return to the clubhouse?', para(exitText()), [
-    [
-      'Keep playing',
-      () => {
-        closeDialog()
-        sync()
-      },
-    ],
-    [
-      'Clubhouse',
-      () => {
-        leave()
-        location.assign('/')
-      },
-    ],
-  ])
+  confirmExit()
 })
 if (builderEnabled) {
   const openEditor = makeEditor(
@@ -458,7 +446,7 @@ function showCard() {
   if (done && ranked) {
     const id = ranked.id
     actions.unshift([
-      'Rankings',
+      'Leaderboard',
       () => {
         leave()
         openBoard(id)
@@ -492,7 +480,8 @@ function showCard() {
         practiceDaily(challenge)
       },
     ])
-  if (!done) actions.push([isSoloRound() ? 'Save & leave' : 'Leave round', () => leave()])
+  if (!done)
+    actions.push([isSoloRound() ? 'Save & leave' : 'Leave round', isSoloRound() ? () => leave() : confirmExit])
   dialog(
     'card' + round.turn + done,
     daily
@@ -502,7 +491,7 @@ function showCard() {
     wrap,
     actions,
   )
-  modal.classList.add('score-sheet')
+  modal.classList.replace('club-dialog', 'score-sheet')
   $('modalHead').style.setProperty('--scenery', 'url("' + art + '")')
   if (done || !socket || seat === 0) $('modalActions').firstElementChild.classList.add('primary')
 }
@@ -689,11 +678,13 @@ function isSoloRound() {
 function exitText() {
   if (socket) return 'Leaving closes the round for both players.'
   if (ranked?.id === 'daily') return 'Resume from Daily Hole before midnight UTC.'
+  if (ranked) return 'This ranked round can’t be resumed. Finish all nine holes to post your score.'
+  if (course.practice) return 'You can restart this hole from Practice at any time.'
   if (isSoloRound() && !round.turn && savedSolo())
     return 'Your previous solo save is still available in the clubhouse.'
   if (isSoloRound() && saveSolo(course, round))
-    return 'Resume this solo round from the clubhouse. A new solo round replaces this save after its first shot.'
-  return 'Your current scorecard will close.'
+    return 'Your round is saved on this device. Choose Resume in the clubhouse to pick up here.'
+  return 'This browser couldn’t save the round. Leaving will lose your progress.'
 }
 $('resume').onclick = () => {
   const saved = savedSolo()
@@ -726,17 +717,19 @@ $('flyover').onclick = () => {
     updateControls()
   }
 }
-$('exitGame').onclick = () =>
-  dialog('exit', 'CLUBHOUSE', 'Leave this round?', para(exitText()), [
-    [
-      'Keep playing',
-      () => {
-        closeDialog()
-        sync()
-      },
-    ],
-    ['Leave round', () => leave()],
+function confirmExit() {
+  const number = String(course.practice || round.hole + 1).padStart(2, '0')
+  const label = ranked?.id === 'daily' ? 'Daily Hole' : 'Hole ' + number
+  dialog('exit', label + '  /  ' + hole().name, 'Return to clubhouse?', para(exitText()), [
+    ['Keep playing', () => {
+      closeDialog()
+      sync()
+    }],
+    [socket ? 'Leave round' : 'Clubhouse', () => leave()],
   ])
+  $('modalActions').firstElementChild.classList.add('primary')
+}
+$('exitGame').onclick = confirmExit
 document.addEventListener('keydown', (e) => {
   if (screen !== 'game' || modal.open) return
   if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) {

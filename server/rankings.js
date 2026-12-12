@@ -147,7 +147,7 @@ export function rankings(directory, clock = Date.now) {
       !query('INSERT OR IGNORE INTO players(name,token) VALUES(?,?)').run(name, digest(token))
         .changes
     )
-      return res.status(409).json({ error: 'That username is taken. Try another.' })
+      return res.status(409).json({ error: 'That nickname is taken. Try another.' })
     res.status(201).json({ token, name })
   })
   router.post('/backup', (req, res) => {

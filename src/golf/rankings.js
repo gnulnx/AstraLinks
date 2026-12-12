@@ -27,14 +27,18 @@ async function api(path, body) {
 export function dailyShot(game, turn, input) {
   return api('daily/shot', { ticket: game.ticket, turn, input })
 }
-function render(board, course) {
+function render(board, course, intro) {
   const par = course.holes.reduce((n, h) => n + h.par, 0)
   $('boardInfo').textContent =
-    course.holes.length + ' holes   /   Par ' + par + '   /   Best solo round per player'
+    course.holes.length + ' holes   /   Par ' + par + '   /   Best score per player'
   const daily = board.date && dailyHole(Date.parse(board.date))
   const header = $('boardDate')
   header.textContent = daily ? 'Daily Hole  /  ' + board.date + ' UTC' : 'AstraLinks  /  All time'
-  $('boardTitle').textContent = daily ? daily.hole.name : 'World rankings'
+  $('boardTitle').textContent = daily ? daily.hole.name : 'Leaderboard'
+  if (intro) {
+    header.textContent = 'Ranked round  /  ' + course.holes.length + ' holes'
+    $('boardTitle').textContent = course.name
+  }
   if (daily) {
     $('board').style.setProperty('--daily-art', 'url("/golf/holes/' + daily.hole.layout + '.webp")')
     $('boardInfo').textContent =
@@ -72,7 +76,7 @@ function render(board, course) {
     empty.append(detail)
     $('standings').append(empty)
   }
-  $('claim').hidden = $('handle').disabled = Boolean(board.name)
+  $('claim').hidden = $('handle').disabled = Boolean(board.name) || (!daily && !intro)
   $('myRank').hidden = !board.name
   const best = board.personal
   $('myRank').textContent = board.name
@@ -81,13 +85,9 @@ function render(board, course) {
       (best ? '#' + best.rank + '  /  Best ' + best.score : 'No ranked score yet')
     : ''
   $('rankStart').hidden = Boolean(daily && best)
-  $('rankStart').textContent = !board.name
-    ? 'Claim & play'
-    : !daily
-      ? 'Play ranked'
-      : board.active
-        ? 'Resume daily'
-        : 'Play daily'
+  $('rankStart').textContent = daily
+    ? board.active ? 'Resume daily' : 'Play today’s hole'
+    : intro ? 'Start ranked round' : 'Play ranked'
   $('backup').hidden = !board.name
   $('recover').hidden = Boolean(board.name)
   $('dailyPractice').hidden = !daily
@@ -97,6 +97,8 @@ export function rankings(menu, start, practice) {
   const dialog = $('board')
   let id,
     date,
+    intro,
+    needsNickname,
     revision = 0
   const status = $('boardStatus')
   function busy(flag) {
@@ -105,28 +107,34 @@ export function rankings(menu, start, practice) {
     ))
       el.disabled = flag
   }
-  async function open(courseId) {
+  async function open(courseId, direct = false) {
+    intro = direct
     const version = ++revision
     id = official.has(courseId) ? courseId : 'tideline'
     dialog.dataset.course = id
+    dialog.classList.toggle('rank-intro', intro)
+    dialog.classList.remove('restoring')
+    dialog.scrollTop = 0
     for (const btn of $('boardCourses').children)
       btn.setAttribute('aria-pressed', String(btn.value === id))
     $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = true
     $('recoveryCode').value = ''
-    $('boardTitle').textContent = id === 'daily' ? 'Daily Hole' : 'World rankings'
+    $('boardTitle').textContent = intro ? official.get(id).name : id === 'daily' ? 'Daily Hole' : 'Leaderboard'
     $('boardDate').textContent = 'AstraLinks'
     $('boardInfo').textContent = ''
     $('standings').replaceChildren()
-    status.textContent = 'Loading rankings…'
+    status.textContent = intro ? 'Preparing the first tee…' : 'Loading leaderboard…'
     if (!dialog.open) dialog.showModal()
     busy(false)
     try {
-      const data = await api(id)
+      const data = intro && !localStorage.getItem(key) ? { rows: [] } : await api(id)
       if (version !== revision) return
       date = data.date
-      render(data, official.get(id))
+      needsNickname = !data.name
+      render(data, official.get(id), intro)
       $('rankEntry').hidden = false
       status.textContent = ''
+      if (intro && data.name && dialog.open) await play(version)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     }
@@ -143,6 +151,7 @@ export function rankings(menu, start, practice) {
     dialog.close()
     practice(dailyHole(Date.parse(date)))
   }
+  $('playRanked').onclick = () => open(menu.current().id, true)
   $('rankings').onclick = () => open(menu.current().id)
   $('boardClose').onclick = () => dialog.close()
   dialog.onclose = () => {
@@ -151,6 +160,7 @@ export function rankings(menu, start, practice) {
   }
   const code = $('recoveryCode')
   function showCode(value = '') {
+    dialog.classList.add('restoring')
     $('recovery').hidden = false
     $('recoveryLabel').textContent = value
       ? 'Keep this code private. Restoring signs out the old device. A new code replaces the old one.'
@@ -161,6 +171,8 @@ export function rankings(menu, start, practice) {
     code.select()
   }
   $('cancelCode').onclick = () => {
+    dialog.classList.remove('restoring')
+    status.textContent = ''
     $('recovery').hidden = true
     code.value = ''
   }
@@ -185,7 +197,7 @@ export function rankings(menu, start, practice) {
     try {
       const data = await api('recover', { code: code.value })
       localStorage.setItem(key, data.token)
-      if (version === revision) await open(id)
+      if (version === revision) await open(id, intro)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
@@ -194,16 +206,21 @@ export function rankings(menu, start, practice) {
   }
   $('rankEntry').onsubmit = async (e) => {
     e.preventDefault()
-    const version = revision
+    if ($('rankStart').disabled) return
+    if (needsNickname && !intro && id !== 'daily') return open(id, true)
+    await play(revision)
+  }
+  async function play(version) {
     busy(true)
     status.textContent = 'Preparing the first tee…'
     try {
-      if (!$('handle').disabled) {
+      if (needsNickname) {
         const name = $('handle').value.trim()
         const player = await api('players', { name })
         localStorage.setItem(key, player.token)
         if (version !== revision) return
-        render({ ...player, date, rows: [] }, official.get(id))
+        needsNickname = false
+        render({ ...player, date, rows: [] }, official.get(id), intro)
       }
       const game = await api(id + '/start', { date })
       if (version !== revision || !dialog.open) return

@@ -32,6 +32,7 @@ try {
   await snap('home')
   await tap('daily')
   await page.locator('#handle').waitFor()
+  assert.equal(await page.textContent('#rankStart'), 'Play today’s hole')
   await snap('daily')
   await page.setViewportSize({ width: 390, height: 844 })
   await snap('phone-board')
@@ -100,6 +101,10 @@ try {
   assert.equal((await swing()).result.score, 12)
   await page.getByText(/Daily rank #1/).waitFor()
   await snap('daily-finish')
+  await page.setViewportSize({ width: 320, height: 568 })
+  assert.equal(await page.textContent('#modalActions .primary'), 'Leaderboard')
+  assert.ok(await page.locator('#modalActions').evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await snap('daily-narrow')
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Save scorecard' }).click()
   const card = await download

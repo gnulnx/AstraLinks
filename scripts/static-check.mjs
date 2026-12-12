@@ -22,7 +22,7 @@ try {
   )
   assert.equal(
     await page
-      .locator('#daily, #lan, #rankings')
+      .locator('#daily, #lan, #rankings, #playRanked')
       .evaluateAll((els) => els.every((el) => el.hidden)),
     true,
   )
