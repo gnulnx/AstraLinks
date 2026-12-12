@@ -1,0 +1,28 @@
+{
+  "name": "astralinks",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "start": "npm run build && node server/host.js",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "node --test",
+    "test:browser": "npm run build && node scripts/golf-lobby-check.mjs"
+  },
+  "dependencies": {
+    "@fontsource/archivo-black": "5.3.1",
+    "@fontsource/barlow": "5.3.0",
+    "@fontsource/barlow-condensed": "5.3.1",
+    "@fontsource/space-mono": "5.3.0",
+    "express": "^5.3.0",
+    "three": "0.185.1",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1",
+    "vite": "7.3.8"
+  },
+  "license": "MIT"
+}

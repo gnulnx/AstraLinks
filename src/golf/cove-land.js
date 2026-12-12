@@ -1,0 +1,285 @@
+import * as T from 'three'
+import { teeRadius, sandRadius } from './cove.js'
+import { addMesh, geometry, TAU, random } from './geometry.js'
+import { grain } from './cove-water.js'
+
+// Sample the putting surface and the cliff cap along exactly the same rim.
+// Densify the rows around sharp corners instead of rounding off the inlets.
+export function buildLand(world, hole, terrain, grass, clock) {
+  const {
+    height,
+    greenRadius,
+    apronRadius,
+    edge: { stations },
+  } = terrain
+  const pos = [],
+    faces = [],
+    cut = [],
+    rim = []
+  const across = terrain.plan ? 244 : 176
+  function row(z) {
+    const x = terrain.edge.shoreAt(z)
+    const width = Math.min(82, 240 + x)
+    const base = pos.length / 3
+    rim.push([x, height(x, z), z])
+    for (let i = 0; i <= across; i++) {
+      const u = i / across
+      const px = terrain.plan ? x - (240 + x) * u : x - width * u - (240 + x - width) * u ** 6
+      const y = height(px, z)
+      pos.push(px, y, z)
+      cut.push(
+        teeRadius(px, z),
+        apronRadius(px, z),
+        greenRadius(px, z),
+        Math.min(3, ...hole.bunkers.map((b) => sandRadius(px, z, b))),
+      )
+      if (i && base) {
+        const a = base + i,
+          b = a - across - 1
+        faces.push(a, b, a - 1, a - 1, b, b - 1)
+      }
+    }
+  }
+  for (let i = 1; i < stations.length; i++) {
+    const [n, x] = stations[i - 1],
+      [end, to] = stations[i]
+    const count = Math.ceil(Math.hypot(end - n, to - x) / 0.54)
+    for (let j = 0; j < count; j++) row(-n - ((end - n) * j) / count)
+  }
+  const ground = geometry(pos, faces)
+  ground.setAttribute('cut', new T.Float32BufferAttribute(cut, 4))
+  const grassMat = new T.ShaderMaterial({
+    uniforms: {
+      clock,
+      hayfield: { value: hole.layout === 'hayfield' },
+      bog: { value: hole.layout === 'bog' },
+      quarry: { value: hole.layout === 'quarry' },
+      grass: { value: grass },
+    },
+    vertexShader: `
+      attribute vec4 cut;
+      varying vec3 p, norm;
+      varying vec4 mask;
+      void main(){
+        p=position; norm=normal; mask=cut;
+        gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+      }`,
+    fragmentShader:
+      grain +
+      `
+      uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
+      varying vec3 p,norm;
+      varying vec4 mask;
+      float insideCut(float v){
+        float a=max(.001,fwidth(v)*.65);
+        return 1.-smoothstep(1.-a,1.+a,v);
+      }
+      void main(){
+        float d=distance(p,cameraPosition);
+        vec2 q=p.xz;
+        float slope=dot(normalize(norm),normalize(vec3(1.,.36,-.5)));
+        float fleck=noise(q*1.32);
+        float mottle=noise(q*.22)*.6+noise(q*.069)*.4;
+        float detail=dot(texture2D(grass,q*.23).rgb,vec3(.3,.6,.1));
+        float stipple=hash(floor(q*245.))-.5;
+        float sun=smoothstep(-.23,.6,slope);
+        vec3 rough=mix(vec3(.16,.31,.18),vec3(.79,.57,.23),.14*fleck+mottle);
+        if(hayfield)rough=mix(rough,vec3(.92,.65,.21),.39+.25*mottle+.08*sin(q.x*1.3+.2*q.y));
+        rough*=.72+.54*mottle;
+        float band=sin((p.z*.77+p.x*.56+.42*sin(p.x*.33))*(p.z < -70. ? 1. : 3.6));
+        vec3 fair=mix(vec3(.18,.425,.20),vec3(.46,.60,.184),mottle)+.041*smoothstep(-.12,.12,band);
+        float fringe=insideCut(min(mask.x,mask.y)/1.07);
+        vec3 col=mix(rough,vec3(.28,.405,.15),fringe);
+        col=mix(col,fair,insideCut(min(mask.x,mask.y)));
+        col=mix(col,vec3(.24,.42,.17),insideCut(mask.z/1.085));
+        col=mix(col,vec3(.46,.635,.24),insideCut(mask.z/1.048));
+        float green=insideCut(mask.z);
+        float pass=sin(q.x*1.4-q.y*.72+.54*sin(q.y*.48));
+        vec3 turf=vec3(.51,.676,.27)+.026*smoothstep(-.15,.15,pass);
+        col=mix(col,turf,green);
+        float sand=insideCut(mask.w);
+        col=mix(col,vec3(.34,.31,.13),insideCut(mask.w/1.072));
+        col=mix(col,vec3(.89,.76,.52),sand);
+        float light=sun-.63+green*(slope-.33)*1.39;
+        col*=vec3(.97,.98,1.02)+light*vec3(.91,.68,.35);
+        col*=1.+(detail-.22)*mix(.68,.31,green)+.11*stipple*exp(-d*.07);
+        col*=.94+.08*noise(q*.77)+.038*fleck;
+        col+=vec3(.122,.091,.015)*smoothstep(-54.,-12.,q.x)*(1.-smoothstep(-18.,4.,q.x))*fringe;
+        if(bog && p.y<.3){
+          float ripple=noise(vec2(q.x*.62,q.y*4.+clock*.59));
+          vec3 pond=mix(vec3(.11,.29,.31),vec3(.63,.8,.81),ripple);
+          float raft=noise(q*.077)+noise(q*.45)*.24;
+          vec3 berries=mix(vec3(.51,.047,.093),vec3(.97,.29,.13),noise(q*5.));
+          col=mix(pond,berries,smoothstep(.51,.59,raft));
+          col+=vec3(.38,.3,.1)*smoothstep(.76,.89,ripple);
+        }
+        if(quarry && norm.y<.8){
+          vec2 rock=vec2(q.y*.48+q.x*.23,p.y*.86-.04*q.y);
+          float strata=noise(rock*vec2(.4,3.));
+          float split=step(.85,fract(p.y*.45+.15*strata));
+          vec3 granite=mix(vec3(.22,.24,.26),vec3(.76,.62,.48),sun*.58+strata*.3);
+          col=mix(col,granite*(.9+.22*fleck-.23*split),1.-smoothstep(.49,.8,norm.y));
+        }
+        gl_FragColor=vec4(haze(col,d),1.);
+      }`,
+  })
+  addMesh(world, ground, grassMat)
+  const shadows = new T.ShadowMaterial({
+    color: '#10283a',
+    opacity: 0.49,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    depthWrite: false,
+  })
+  addMesh(world, ground, shadows).receiveShadow = true
+  return rim
+}
+
+export function granite(world, rim, chart, stacks) {
+  const r = random(708)
+  const pos = [],
+    faces = [],
+    tint = []
+  const point = (x, y, z, c) => {
+    pos.push(x, y, z)
+    tint.push(c)
+  }
+  const join = (a, b, c, d) => faces.push(a, b, d, b, c, d)
+  // Jointed reef. Each block has a tilted cap, a chipped upper bevel and
+  // a dark, undercut base. Clusters share the strike of the bedrock.
+  function block(x, y, z, w, h, d, angle = 0.45) {
+    const n = 7,
+      base = pos.length / 3,
+      shade = 0.7 + r() * 0.48,
+      offset = r() * 0.44
+    const edges = Array.from({ length: n }, (_, i) => {
+      const a = ((i + offset + r() * 0.23) * TAU) / n
+      const dx = Math.cos(a) * w * (0.77 + r() * 0.36),
+        dz = Math.sin(a) * d * (0.77 + r() * 0.36)
+      return [
+        dx * Math.cos(angle) - dz * Math.sin(angle),
+        dz * Math.cos(angle) + dx * Math.sin(angle),
+        dx * 0.2 + dz * 0.12 + r() * 0.22,
+      ]
+    })
+    for (let j = 0; j < 3; j++) {
+      for (let i = 0; i < n; i++) {
+        const [dx, dz, slope] = edges[i],
+          scale = [1.13, 1, 0.68 + r() * 0.25][j]
+        const yy = [y - h, y - h * (0.07 + r() * 0.18) + slope, y + slope][j]
+        point(x + dx * scale + (j - 2) * h * 0.057, yy, z + dz * scale, shade * (j === 2 ? 1.15 : 1))
+        const a = base + j * n + i,
+          b = base + j * n + ((i + 1) % n)
+        if (j) join(a, b, b - n, a - n)
+        if (j === 2 && i > 0 && i < n - 1) faces.push(base + 2 * n, a, b)
+      }
+    }
+    if (y - h < 0.5) chart.mark(x, z, Math.max(w, d))
+  }
+  // Continuous dark backing between the stepped faces.
+  let along = 0,
+    previous = 0
+  rim.forEach(([x, y, z], i) => {
+    const a = pos.length / 3
+    point(x, y, z, 0.66)
+    point(x + 0.12, y - 1, z, 0.72)
+    point(x + 1, -2, z, 0.55)
+    if (!i) return
+    join(previous, previous + 1, a + 1, a)
+    join(previous + 1, previous + 2, a + 2, a + 1)
+    previous = a
+    const [xx, , zz] = rim[i - 1]
+    along += Math.hypot(xx - x, zz - z)
+    if (along < 1.25) return
+    along = 0
+    const angle = Math.atan2(x - xx, zz - z)
+    for (let j = 0; j < 3; j++) {
+      const shift = [0, 1.2, 3.1][j] + r() * 0.93
+      const px = x + Math.cos(angle) * shift,
+        pz = z + Math.sin(angle) * shift
+      const top = [y - 0.66 - r() * 1.4, y * (0.32 + r() * 0.48), 0.4 + r() * 3.1][j]
+      block(px, top, pz, 1.12 + r() * 2.3, top + 2, 1.12 + r() * 1.94)
+    }
+    if (r() < 0.45) block(x + 5 + r() * 3, 0.5 + r(), z + r() * 6, 1.2, 3, 1.6)
+  })
+  function stack(x, z, width, h, n) {
+    for (let j = 0; j < n; j++) {
+      const a = r() * TAU,
+        rad = Math.sqrt(r())
+      const y = h * (1 - rad ** 2) * (0.7 + r() * 0.6)
+      block(
+        x + Math.cos(a) * rad * width,
+        y,
+        z + Math.sin(a) * rad * width * 0.68,
+        width * (0.13 + r() * 0.28),
+        y + 3,
+        width * (0.11 + r() * 0.22),
+      )
+    }
+  }
+  for (const [x, z, w, h] of stacks ?? [
+    [13, -32, 8.2, 10],
+    [20, -24, 5, 4],
+    [14, -45, 7, 8],
+    [9, -53, 4, 3],
+    [-32, -80, 9, 7],
+    [-24, -89, 5, 2.2],
+    [32, -101, 5, 3],
+    [46, -104, 10, 6],
+    [19, -165, 5, 4],
+    [55, -188, 8, 5],
+    [67, -188, 6, 3],
+    [96, -241, 16, 9],
+    [77, -217, 28, 11],
+    [130, -288, 24, 8],
+    [-2, -243, 14, 8],
+  ])
+    stack(x, z, w, h, Math.ceil(w * 3.6))
+  const g = geometry(pos, faces)
+  g.setAttribute('shade', new T.Float32BufferAttribute(tint, 1))
+  addMesh(
+    world,
+    g,
+    new T.ShaderMaterial({
+      side: T.DoubleSide,
+      vertexShader: `
+      attribute float shade;
+      varying float tint;
+      varying vec3 p;
+      void main(){
+        p=position; tint=shade;
+        gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+      }`,
+      fragmentShader:
+        grain +
+        `
+      varying float tint;
+      varying vec3 p;
+      void main(){
+        vec3 n=normalize(cross(dFdx(p),dFdy(p)));
+        vec3 eye=normalize(cameraPosition-p);
+        vec3 light=normalize(vec3(1.,.36,-.5));
+        float key=max(dot(n,light),0.);
+        vec2 uv=vec2(p.x*.89+p.z,p.y-.23*p.x-.13*p.z);
+        float flake=noise(uv*vec2(2.,.5));
+        float grit=noise(uv*vec2(7.,10.));
+        float split=noise(uv*vec2(1.,6.)+flake*.4);
+        float wet=1.-smoothstep(1.,6.,p.y+.97*flake);
+        float vein=smoothstep(.79,.94,split)*.12;
+        vec3 col=mix(vec3(.088,.144,.194),vec3(.49,.46,.439),.27+.47*n.y);
+        col+=vec3(.5,.33,.2)*key;
+        col*=tint*(.72+.31*flake+.18*grit);
+        col+=vein;
+        col*=.74+.27*smoothstep(.2,5.,p.y)+.14*noise(uv*.6);
+        col+=vec3(.18,.128,.06)*smoothstep(.79,.88,split)*flake;
+        col=mix(col,col*vec3(.36,.50,.65)+vec3(.015,.05,.10),wet);
+        float shine=pow(max(0.,dot(n,normalize(eye+light))),26.);
+        col+=vec3(.94,.84,.62)*shine*(.13+wet)*grit;
+        col+=vec3(.13,.18,.20)*wet*max(0.,n.y);
+        col+=vec3(.32,.25,.09)*smoothstep(.66,.84,flake)*smoothstep(6.,11.,p.y)*max(0.,n.y);
+        gl_FragColor=vec4(haze(col,distance(p,cameraPosition)),1.);
+      }`,
+    }),
+  )
+}
