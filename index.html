@@ -266,9 +266,11 @@
       </table>
       <form method="dialog"><button class="primary">Back to clubhouse</button></form>
     </dialog>
-    <dialog id="modal">
-      <small id="modalKicker"></small>
-      <h2 id="modalTitle"></h2>
+    <dialog id="modal" aria-labelledby="modalTitle">
+      <div id="modalHead">
+        <small id="modalKicker"></small>
+        <h2 id="modalTitle"></h2>
+      </div>
       <div id="modalBody"></div>
       <div id="modalActions"></div>
     </dialog>

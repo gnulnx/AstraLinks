@@ -1,3 +1,4 @@
+import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
 import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './swing.js'
@@ -113,6 +114,7 @@ function dialog(key, kicker, title, content, actions) {
   stopFlyover()
   if (modal.open && dialogKey === key) return
   dialogKey = key
+  modal.classList.remove('score-sheet')
   $('modalKicker').textContent = kicker
   $('modalTitle').textContent = title
   $('modalBody').replaceChildren(content)
@@ -354,38 +356,8 @@ function refresh(reset = true) {
 
 }
 function showCard() {
-  const done = round.stage === 'finished',
-    wrap = document.createElement('div'),
-    t = document.createElement('table')
-  const totals = round.players.map((p) => p.scores.reduce((a, b) => a + b, 0))
-  function row(items) {
-    const tr = t.insertRow()
-    for (const value of items) tr.insertCell().textContent = value
-  }
-  row([
-    'Hole',
-    'Par',
-    ...totals.map((_, i) =>
-      socket || totals.length > 1 ? 'P' + (i + 1) : 'Strokes',
-    ),
-  ])
-  round.players[0].scores.forEach((_, i) =>
-    row([i + 1, course.holes[i].par, ...round.players.map((p) => p.scores[i])]),
-  )
-  row([
-    'Total',
-    course.holes.slice(0, round.hole + 1).reduce((s, h) => s + h.par, 0),
-    ...totals,
-  ])
-  wrap.append(t)
-  if (done && totals.length === 2)
-    wrap.prepend(
-      para(
-        totals[0] === totals[1]
-          ? 'The match is tied.'
-          : 'Player ' + (totals[0] < totals[1] ? 1 : 2) + ' wins.',
-      ),
-    )
+  const done = round.stage === 'finished'
+  const { wrap, art } = scorecard(course, round)
   if (!done && socket && seat === 1)
     wrap.append(para('Player 1 advances the round.'))
   const actions = done
@@ -411,11 +383,14 @@ function showCard() {
   if (!done) actions.push(['Leave round', () => leave()])
   dialog(
     'card' + round.turn + done,
-    'SCORECARD',
+    course.name + (course.practice ? '  /  Practice' : '  /  Scorecard'),
     done ? 'Round complete' : hole().name,
     wrap,
     actions,
   )
+  modal.classList.add('score-sheet')
+  $('modalHead').style.setProperty('--scenery', 'url("' + art + '")')
+  if (done || !socket || seat === 0) $('modalActions').firstElementChild.classList.add('primary')
 }
 function sync() {
   refresh()
