@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { createGolfHost } from '../server/host.js'
+import { tidelineBack, rankedCourses } from '../src/golf/course.js'
 
 const host = createGolfHost({ port: 0, hostname: '127.0.0.1' })
 const url = process.env.GOLF_URL || (await host.listen()) + '/'
@@ -36,7 +37,8 @@ try {
   await click('save')
   assert.equal(await page.locator('#playRanked').isVisible(), false)
   await click('courses')
-  assert.equal(await page.locator('#courseDots button').count(), 3)
+  const preview = tidelineBack.holes.length && !rankedCourses.has('back')
+  assert.equal(await page.locator('#courseDots button').count(), rankedCourses.size + 1 + Number(preview))
   assert.equal(await label('courseTitle'), 'Test Links')
   await click('next')
   await click('poster')
@@ -56,6 +58,27 @@ try {
   assert.equal(await label('selectionName'), 'Breakwater')
   await page.goto(url + '?practice=home')
   assert.equal(await label('selectionName'), 'Home Sound')
+  await page.goto(url + '?practice=bellows')
+  assert.equal(await label('selectionName'), 'The Bellows')
+  assert.match(await label('selectionMode'), /Practice.*14/)
+  await click('routing')
+  assert.equal(await page.locator('#routeCard tbody tr').count(), tidelineBack.holes.length)
+  await key('Escape')
+  await click('solo')
+  await page.locator('#game').waitFor()
+  assert.match(await label('holeStats'), /14.*PRACTICE/)
+  if (!preview) {
+    await page.goto(url + '?course=full')
+    assert.equal(await label('selectionName'), 'Tideline 18')
+    await click('routing')
+    assert.equal(await page.locator('#routeCard tbody tr').count(), 18)
+    assert.match(await page.locator('#routeCard tfoot').innerText(), /72.*6,500/)
+    await key('Escape')
+    await page.goto(url + '?course=back')
+    await click('solo')
+    await page.locator('#game').waitFor()
+    assert.match(await label('holeStats'), /10.*BACK 9/)
+  }
   assert.deepEqual(errors, [])
   console.log('PASS golf lobby, carousel, builder save, touch practice, gameplay, return and deep link')
 } finally {

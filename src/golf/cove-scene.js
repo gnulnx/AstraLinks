@@ -1,3 +1,7 @@
+import { eveningSky } from './dusk.js'
+import { glacialPond } from './glacial-pond.js'
+import { fishingBoat, sounding, sunbeams } from './atlantic-life.js'
+import { impactSpray, surfSound } from './bellows.js'
 import { landmarks } from './landmarks.js'
 import { isNarrows } from './narrows.js'
 import { schooner, rescueStation } from './schooner.js'
@@ -7,7 +11,7 @@ import { buildLand, granite } from './cove-land.js'
 import { addOcean, surfChart, seaSpray } from './cove-water.js'
 import { spruceGrove, fescue, beachRoses } from './cove-plants.js'
 
-function skyline(world, bay, inland) {
+function skyline(world, bay, inland, sunset) {
   const clouds = new T.TextureLoader().load('/golf/squall.webp')
   clouds.colorSpace = T.SRGBColorSpace
   clouds.wrapS = T.MirroredRepeatWrapping
@@ -27,6 +31,13 @@ function skyline(world, bay, inland) {
   // horizons so the sky continues around the player on the return putt.
   for (let i = 0; i < position.count; i++) {
     const u = uv.getX(i)
+    if (sunset) {
+      // The three-to-one cloud painting spans 120 degrees here. Its lower
+      // edge sits below the horizon and its rain shaft stays off the tee.
+      const elevation = (uv.getY(i) - 0.5) * Math.PI
+      uv.setXY(i, 2.605 - (u - 0.75) * 3, 0.069 + 1.72 * elevation)
+      continue
+    }
     const v = (uv.getY(i) - 0.5) * 9.3
     // Reserve the top of the artwork for the extra elevation in portrait.
     const longitude = 2.46 - (u - 0.75) * 6
@@ -63,7 +74,7 @@ function skyline(world, bay, inland) {
       world,
       geometry(p, idx),
       new T.MeshBasicMaterial({
-        color: ['#436777', '#658897', '#9fafb1'][layer],
+        color: (sunset ? ['#665372', '#946a7b', '#c38c86'] : ['#436777', '#658897', '#9fafb1'])[layer],
         side: T.DoubleSide,
         toneMapped: false,
         fog: false,
@@ -159,10 +170,33 @@ function gulls(world) {
 
 export function buildCove(world, hole, terrain, grass) {
   const bay = isNarrows(hole)
-  const sky = skyline(world, bay || terrain.plan, terrain.plan && !terrain.plan.shore)
+  const dusk = hole.layout === 'lastlight'
+  const sunOffset = { value: new T.Vector2(0.24, 0.057) }
+  const sky = skyline(world, bay || terrain.plan, terrain.plan && !terrain.plan.shore, dusk)
+  const plan = terrain.plan
+  if (plan?.storm) sky.material.color.lerp(new T.Color('#8796ac'), plan.storm)
+  if (dusk) eveningSky(sky.material, sunOffset)
+  else if (plan?.gold) {
+    sky.material.onBeforeCompile = (shader) => {
+      shader.uniforms.warm = { value: plan.gold }
+      shader.fragmentShader =
+        'uniform float warm;\n' +
+        shader.fragmentShader.replace(
+          '#include <colorspace_fragment>',
+          `
+        #include <colorspace_fragment>
+        float light=dot(gl_FragColor.rgb,vec3(.25,.55,.2));
+        vec3 dusk=mix(vec3(.25,.16,.38),vec3(1.,.53,.27),smoothstep(.14,.78,light));
+        dusk+=vec3(.29,.31,.21)*smoothstep(.73,1.,light);
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,dusk,warm);
+      `,
+        )
+    }
+  }
   const chart = surfChart()
   const uniforms = { t: { value: 0 }, breeze: { value: new T.Vector2() }, ball: { value: V() } }
   const rim = buildLand(world, hole, terrain, grass, uniforms.t)
+  if (hole.layout === 'glass') granite(world, [], chart, [], plan, uniforms.t)
   if (!terrain.plan || terrain.plan.shore)
     granite(
       world,
@@ -190,9 +224,13 @@ export function buildCove(world, hole, terrain, grass) {
               [245, -412, 54, 20],
             ]
           : undefined,
+      plan,
+      uniforms.t,
     )
   const dispose =
-    terrain.plan && !terrain.plan.shore ? () => chart.texture.dispose() : addOcean(world, chart, uniforms.t)
+    terrain.plan && !terrain.plan.shore
+      ? () => chart.texture.dispose()
+      : addOcean(world, chart, uniforms.t, plan, sunOffset)
   if (terrain.plan?.shore)
     seaSpray(
       world,
@@ -218,6 +256,9 @@ export function buildCove(world, hole, terrain, grass) {
           ]
         : undefined,
     )
+  if (plan?.impact) impactSpray(world, uniforms, plan.impact)
+  const sound = hole.layout === 'bellows' ? surfSound() : null
+  let start
   spruceGrove(world, terrain, hole, uniforms)
   fescue(world, terrain, hole, uniforms)
   beachRoses(world, terrain, uniforms, hole)
@@ -225,17 +266,72 @@ export function buildCove(world, hole, terrain, grass) {
   if (terrain.plan) landmarks(world, terrain)
   else if (!bay) station(world)
   else rescueStation(world, terrain)
-  const sail = bay ? schooner(world) : hole.layout === 'breakwater' ? schooner(world, 44, -240) : null
+  if (dusk) {
+    // Distant turf and rock receive the same evening air as the horizon.
+    world.traverse(({ material }) => {
+      if (material?.isShaderMaterial) {
+        material.defines.DUSK = 1
+      }
+    })
+  }
+  const pond = hole.layout === 'glass' ? glacialPond(world, uniforms.t) : null
+  const beams = hole.layout === 'blowdown' ? sunbeams(world, uniforms.t) : null
+  const whale = hole.layout === 'whale' ? sounding(world) : null
+  const boat = hole.layout === 'landing' ? fishingBoat(world, 114, -258) : null
+  const sunset = dusk ? lastLight(world, sunOffset) : null
+  const sail = sunset
+    ? schooner(world, 112, -383, true)
+    : bay
+      ? schooner(world)
+      : hole.layout === 'breakwater'
+        ? schooner(world, 44, -240)
+        : null
   const animateBirds = terrain.plan && !terrain.plan.shore ? () => {} : gulls(world)
   return {
-    dispose,
-    update(time, wind, camera, ball) {
+    dispose() {
+      dispose()
+      sound?.dispose()
+      pond?.()
+    },
+    update(time, wind, camera, ball, finish) {
       uniforms.ball.value.copy(ball)
       sky.position.copy(camera.position)
+      // Keep the disc and its reflection together inside a narrow tee view.
+      if (dusk) sunOffset.value.x = 0.24 * T.MathUtils.smoothstep(camera.aspect, 0.54, 1.65)
+      start ??= time
+      time -= start
       uniforms.t.value = time
+      sound?.update(time)
       uniforms.breeze.value.set(Math.sin(wind.heading), -Math.cos(wind.heading)).multiplyScalar(wind.mph / 15)
       animateBirds(time)
       sail?.(time)
+      sunset?.(time, finish)
+      boat?.(time)
+      whale?.(time)
+      beams?.(time)
     },
+  }
+}
+
+// The lamp and its narrow cone revolve together over the sound. The
+// sun follows the camera translation like the cloud dome behind it.
+function lastLight(world, sunOffset) {
+  const head = new T.Group()
+  world.add(head)
+  head.position.set(45, 0, -250)
+  station(head)
+  const lantern = new T.Group()
+  head.add(lantern)
+  lantern.position.set(78, 33.7, -216)
+  const light = new T.MeshBasicMaterial({
+    color: '#ffeda8',
+    transparent: true,
+    opacity: 0.105,
+    depthWrite: false,
+  })
+  addMesh(lantern, new T.ConeGeometry(7, 112, 22, 1, true), light, 56, 0, 0).rotation.z = Math.PI / 2
+  return (time, finish = 0) => {
+    lantern.rotation.y = time * 0.74
+    sunOffset.value.y = 0.057 - finish * 0.2
   }
 }

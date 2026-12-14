@@ -90,6 +90,7 @@ for (const plan of surveys.values()) {
       [end, 205],
     ],
   )
+  if (plan.west) plan.edge.westAt = coast(plan.west).shoreAt
 }
 export const isCoastal = (h) => !!survey(h) || isCove(h) || isNarrows(h)
 export const cutsFor = (h) => survey(h) ?? (isNarrows(h) ? narrowsCuts : { greenRadius, apronRadius })
@@ -142,7 +143,8 @@ function narrowsTerrain(hole) {
 }
 function headlandTerrain(hole, plan) {
   const { edge, apronRadius, greenRadius, at, bank, pin } = plan
-  const landEdge = (x, z) => Math.min(edge.shoreAt(z) - x, z - edge.landEnd(x))
+  const landEdge = (x, z) =>
+    Math.min(edge.shoreAt(z) - x, z - edge.landEnd(x), x - (edge.westAt?.(z) ?? -Infinity))
   const [px, end] = pin
   const top = at(end).y
   function height(x, z) {
@@ -153,19 +155,39 @@ function headlandTerrain(hole, plan) {
     const rough = ease((Math.abs(d) - row.w) / 35)
     const u = x - px,
       v = n - end
-    const green = top + 0.037 * v + 0.03 * u + 0.65 * hump((u + 9) / 7, (v - 4) / 6)
+    const green = plan.green
+      ? top + plan.green(u, v)
+      : top + 0.037 * v + 0.03 * u + 0.65 * hump((u + 9) / 7, (v - 4) / 6)
     const hills =
       (plan.layout === 'bog' ? 0.27 : 1) *
       rough *
       (6 + 4 * Math.sin(x * 0.068 + n * 0.04) + 3 * Math.cos(n * 0.066 - x * 0.04))
     const undulation = 1.1 * Math.sin(x * 0.104 + n * 0.06) + 0.78 * Math.cos(n * 0.108 - x * 0.06)
     let y = row.y + (undulation + hills + (bank?.(x, n) ?? 0)) * ease((Math.hypot(x, z) - 7) / 18)
+    if (plan.west) y = Math.max(3, y - hills)
+    if (plan.layout === 'cathedral') {
+      const beach = ease((n - 120) / 45) * ease((379 - n) / 43)
+      y -= (y - 0.72) * beach * ease((x - row.x - 5) / Math.max(10, edge.shoreAt(z) - row.x - 5))
+    }
+    if (plan.layout === 'ebb') {
+      // Broad flats outside the mown strip. The charted channels cut
+      // through the flats and the fairway at the same waterline.
+      y +=
+        (0.65 + 0.23 * Math.sin(x * 0.14 + n * 0.09) + 0.14 * Math.cos(n * 0.19) - y) *
+        ease((Math.abs(d) - row.w - 2) / 17) *
+        ease((n - 30) / 51)
+    }
+    if (plan.layout === 'lastlight') {
+      y += (21 - y) * ease((n - 425) / 26) * ease((n - 432) / 20)
+    }
     if (plan.layout === 'keeper')
       y += (30 - y) * (1 - ease((Math.hypot((x - 10) / 23, (n - 191) / 17) - 0.72) / 0.54))
     y += (green - y) * (1 - ease((greenRadius(x, z) - 1) / 0.7))
     for (const b of hole.bunkers) y -= 1.1 * (1 - ease((sandRadius(x, z, b) - 0.48) / 0.67))
+    if (plan.layout === 'cathedral') y = Math.max(0.94, y)
+    const wet = plan.waterPoint?.(x, z)
     for (const w of hole.water) {
-      const depth = Math.hypot((x - w.x) / w.rx, (z - w.z) / w.rz)
+      const depth = Math.hypot(((wet?.x ?? x) - w.x) / w.rx, ((wet?.z ?? z) - w.z) / w.rz)
       y *= ease((depth - 1) / 0.19)
     }
     return y

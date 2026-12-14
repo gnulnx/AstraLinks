@@ -1,9 +1,18 @@
 import './clubhouse.css'
-import { tideline, coastalNine, distance } from './course.js'
+import {
+  tideline,
+  tidelineBack,
+  tidelineFull,
+  coastalNine,
+  distance,
+  holeNumber,
+  rankedCourses,
+} from './course.js'
+import { holeArt } from './hole-art.js'
 import { drawMap } from './map.js'
 
 const $ = (id) => document.getElementById(id)
-const number = (i) => String(i + 1).padStart(2, '0')
+const number = (n) => String(n).padStart(2, '0')
 const yards = (h) => Math.round(distance(h.tee, h.pin))
 function stats({ holes }) {
   const par = holes.reduce((a, h) => a + h.par, 0)
@@ -14,16 +23,85 @@ function stats({ holes }) {
     total.toLocaleString('en-US') + ' yd',
   ].join('   •   ')
 }
+const tips = {
+  stormbreak: 'Fly the granite slot or let the sunny left shoulder feed your ball to the pin.',
+  narrows: 'Carry the bay to the outer shelf or take the inland ridge and face a long iron.',
+  quarry: 'Thread a rising drive between the stone cuts where the road turns inland.',
+  bog: 'Run your second down a dry causeway between flooded cranberry beds.',
+  kettle: 'Drop an iron into a hollow where the wind dies below the spruce tops.',
+  hayfield: 'Clear the stone wall and catch a hidden downslope toward the harbor.',
+  breakwater: 'Drive out of the trees into Atlantic wind as the harbor opens below.',
+  keeper: 'Shape a drive past the keeper’s cottage toward the landward face of the striped light.',
+  home: 'From the high saddle, carry the tidal gut in two to a green beneath the clubhouse porch.',
+  landing: 'Cut across the inlet for a short wedge, or favor the broad approach above the docks.',
+  ebb: 'Follow the bend in the marsh or take on the tidal channels in two.',
+  cathedral: 'Aim inland of the beach to hold the sloping fairway below the cliffs.',
+  whale: 'Catch the downhill run with a driver or lay up for a wedge along the spine.',
+  bellows: 'Carry the chasm to the broad left side, or challenge the flag beside the breakers.',
+  blowdown: 'Clear the bend through the spruce to open the approach into the clearing.',
+  staircase: 'Ride the first downslope, then choose the terraces or the carry across the ravine.',
+  glass: 'Land on the near shelf or run the ball through the dip toward the flag.',
+  lastlight: 'Hug the bay for a shorter second shot toward the clubhouse.',
+}
+function routeCard(course) {
+  const card = $('routeCard')
+  $('routeTitle').textContent = course.name
+  const body = card.querySelector('tbody')
+  const foot = card.querySelector('tfoot')
+  body.replaceChildren()
+  foot.replaceChildren()
+  function row(section, label, par, length, text) {
+    const tr = section.insertRow()
+    const title = document.createElement('th')
+    title.scope = 'row'
+    title.textContent = label
+    tr.append(title)
+    for (const value of [par, length, text]) tr.insertCell().textContent = value
+  }
+  let par = 0,
+    total = 0
+  for (const [i, h] of course.holes.entries()) {
+    row(body, number(holeNumber(course, i)) + '\u00a0 ' + h.name, h.par, yards(h), tips[h.layout])
+    par += h.par
+    total += yards(h)
+  }
+  const count = course.holes.length
+  const label = course === tideline ? 'Headland loop' : course === tidelineBack ? 'Wild Atlantic' : 'Total'
+  row(
+    foot,
+    label,
+    par,
+    total.toLocaleString('en-US'),
+    count + (count === 1 ? ' hole' : ' holes') + ' open for play',
+  )
+  card.showModal()
+  card.scrollTop = 0
+}
 // Add future courses here. A course without scenic hole art uses its yardage maps.
 const catalog = [
   {
     id: 'tideline',
     course: tideline,
     art: '/art/stormbreak-cove.webp',
-    preview: (h) => '/golf/holes/' + h.layout + '.webp',
+    preview: holeArt,
   },
   { id: 'stock', course: coastalNine, art: '/art/tideline-links.webp' },
 ]
+if (tidelineBack.holes.length)
+  catalog.push({
+    id: 'back',
+    course: tidelineBack,
+    practiceOnly: !rankedCourses.has('back'),
+    art: holeArt(tidelineBack.holes.find((h) => h.layout === 'bellows') ?? tidelineBack.holes[0]),
+    preview: holeArt,
+  })
+if (rankedCourses.has('full'))
+  catalog.push({
+    id: 'full',
+    course: tidelineFull,
+    art: holeArt(tidelineFull.holes.at(-1)),
+    preview: holeArt,
+  })
 export function clubhouse(library, onSelect) {
   const chooser = $('chooser')
   const actions = Array.from(document.querySelectorAll('.arcade-list button'))
@@ -37,32 +115,42 @@ export function clubhouse(library, onSelect) {
   function restore() {
     const { course, art, preview } = current(),
       h = course.holes[holeIndex]
-    $('selectionMode').textContent = h ? 'Practice   /   Hole ' + number(holeIndex) : 'Selected course'
+    const practiceNumber = h && holeNumber(course, holeIndex)
+    $('selectionMode').textContent = h ? 'Practice   /   Hole ' + number(practiceNumber) : 'Selected course'
     $('selectionName').textContent = h ? h.name : course.name
     $('details').textContent = h
       ? 'Par ' + h.par + '   •   ' + yards(h) + ' yd   •   ' + course.name
       : stats(course)
     $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : art) + '")'
-    $('routing').hidden = course !== tideline
-    $('playRanked').hidden = $('rankings').hidden || Boolean(h) ||
-      (course !== tideline && course !== coastalNine)
+    $('routing').hidden = !preview
+    $('playRanked').hidden = $('rankings').hidden || Boolean(h) || !rankedCourses.has(current().id)
     if (actions[active].hidden) highlight(0)
-    $('soloLabel').textContent = h ? (h.layout === 'stormbreak' ? 'Play Stormbreak' : 'Practice solo') : 'Quick play'
-    onSelect(h ? { name: course.name, practice: holeIndex + 1, holes: [h] } : course)
+    $('soloLabel').textContent = h
+      ? h.layout === 'stormbreak'
+        ? 'Play Stormbreak'
+        : 'Practice solo'
+      : 'Quick play'
+    onSelect(h ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
   }
   function load(id, layout) {
     entries = [
       ...catalog,
       ...library().map(({ id, course }) => ({ id, course, art: '/art/tideline-links.webp' })),
     ]
+    if (layout) id = tidelineBack.holes.some((h) => h.layout === layout) ? 'back' : 'tideline'
     selected = Math.max(
       0,
       entries.findIndex((e) => e.id === id),
     )
-    holeIndex = layout ? tideline.holes.findIndex((h) => h.layout === layout) : -1
+    holeIndex = layout ? current().course.holes.findIndex((h) => h.layout === layout) : -1
+    if (current().practiceOnly && holeIndex === -1) holeIndex = 0
     restore()
   }
   function choose(i = -1) {
+    if (i === -1 && entries[index].practiceOnly) {
+      open(true, index)
+      return
+    }
     selected = index
     holeIndex = i
     chooser.close()
@@ -73,9 +161,12 @@ export function clubhouse(library, onSelect) {
   function showCourse(step) {
     const { course, art } = entries[index]
     $('poster').style.backgroundImage = 'url("' + art + '")'
-    $('coursePosition').textContent = 'Course  ' + number(index) + ' / ' + number(entries.length - 1)
+    $('coursePosition').textContent = 'Course  ' + number(index + 1) + ' / ' + number(entries.length)
     $('courseTitle').textContent = course.name
     $('courseStats').textContent = stats(course)
+    $('poster').querySelector('.confirm').textContent = entries[index].practiceOnly
+      ? 'Choose hole ▸'
+      : 'Select course ▸'
     $('poster').setAttribute('aria-label', 'Select ' + course.name)
     $('courseDots').replaceChildren(
       ...entries.map(({ course, art }, i) => {
@@ -126,7 +217,7 @@ export function clubhouse(library, onSelect) {
         const badge = document.createElement('span'),
           name = document.createElement('strong'),
           line = document.createElement('small')
-        badge.textContent = number(i)
+        badge.textContent = number(holeNumber(course, i))
         name.textContent = h.name
         line.textContent = 'Par ' + h.par + '  •  ' + yards(h) + ' yd'
         b.append(badge, name, line)
@@ -141,17 +232,18 @@ export function clubhouse(library, onSelect) {
     if (practice) showHoles()
     else showCourse(step)
   }
-  function open(isPractice) {
+  function open(isPractice, start = selected) {
     practice = isPractice
-    index = selected
+    index = start
     $('chooseTitle').textContent = practice ? 'Practice' : 'Courses'
     $('carousel').hidden = practice
     $('practiceCourse').hidden = $('choices').hidden = !practice
-    chooser.showModal()
+    if (!chooser.open) chooser.showModal()
     cycle(0)
-    const tile = $('choices').children[Math.max(holeIndex, 0)]
+    const tile = $('choices').children[index === selected ? Math.max(holeIndex, 0) : 0]
     ;(practice ? tile : $('poster')).focus()
   }
+  $('routing').onclick = () => routeCard(current().course)
   $('courses').onclick = () => open(false)
   $('practice').onclick = () => open(true)
   $('closeChoices').onclick = () => chooser.close()

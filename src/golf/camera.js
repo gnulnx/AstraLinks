@@ -94,6 +94,8 @@ export function courseCamera(
   let side = 0
   if (pin) {
     const overview = smooth(Math.hypot(origin.x - pin.x, origin.z - pin.z), 25, 90)
+    // Leave room below the ball for the landscape swing controls.
+    back += 2.3 * overview * address * (1 - portrait)
     lift += overview * mix(1.1, 2.3, address)
     pitch += overview * 0.074
     fov += address * 6
@@ -112,8 +114,8 @@ export function courseCamera(
     const takeoff = smooth(flown, 2, 31)
     const above = shot.air ? smooth(shot.air.peak, 2, 25) : 0
     // Settle behind first contact even when a downhill run carries well past it.
-    const carryLeft = shot.air && ball.y !== undefined
-      ? Math.hypot(ball.x - shot.air.end.x, ball.z - shot.air.end.z) : 0
+    const carryLeft =
+      shot.air && ball.y !== undefined ? Math.hypot(ball.x - shot.air.end.x, ball.z - shot.air.end.z) : 0
     const chase = takeoff * smooth(carryLeft, 0, 45) * above
     const follow = smooth(flown, 1, 17)
     // Follow the arc, never the sea floor. Bank out to see the rock face
@@ -143,13 +145,16 @@ export function courseCamera(
 // Survey shots use independent camera and target tracks in yards above ground.
 export function headlandPass({ plan, height }) {
   const eyePath = new CatmullRomCurve3(plan.flight.map(([x, y, n]) => V(x, height(x, -n) + y, -n)))
-  const targetPath = new CatmullRomCurve3(plan.flight.map(([, , , x, n]) => V(x, height(x, -n), -n)))
+  const targetPath = new CatmullRomCurve3(
+    plan.flight.map(([, , , x, n, lift = 0]) => V(x, height(x, -n) + lift, -n)),
+  )
   function pass(eye, look, progress, aspect) {
     const t = smooth(progress, 0, 1),
       portrait = 1 - smooth(aspect, 0.52, 1.35)
     eyePath.getPoint(t, eye)
     targetPath.getPoint(t, look)
-    eye.y += portrait * smooth(t, 0, 0.3) * 48
+    const underArch = plan.layout === 'cathedral' ? smooth(t, 0.32, 0.5) * (1 - smooth(t, 0.73, 0.86)) : 0
+    eye.y += portrait * smooth(t, 0, 0.3) * 48 * (1 - underArch)
     return 38 + smooth(t, 0, 0.3) * 16 + portrait * 20
   }
   pass.pin = plan.hole.pin

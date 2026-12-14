@@ -55,6 +55,7 @@
 }
 #boardCourses button {
   flex: 1;
+  min-width: 0;
   background: #134948;
   border: 0;
   color: #fff6de;
@@ -208,6 +209,7 @@
 #board[data-course=daily] #boardInfo { text-transform: none; }
 #board .board-top { background-size: cover; }
 #board #boardCourses button { font-size: clamp(15px,4.2vw,19px); padding-inline: 4px; }
+#board #boardCourses:has([value='full']) button { font-size: clamp(13px, 3.8vw, 19px); }
 #board #rankStart:disabled { opacity: .7; }
 
 /* The first tee asks for a nickname without putting a scoreboard in the way. */

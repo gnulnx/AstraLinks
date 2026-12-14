@@ -1,6 +1,6 @@
-import { tideline, coastalNine } from './course.js'
+import { tidelineFull, rankedCourses } from './course.js'
+import { holeArt } from './hole-art.js'
 
-const artFor = (hole) => tideline.holes.find((h) => h.layout === hole.layout)?.layout
 const scoreText = (score, par) =>
   score === 1
     ? 'Hole in one'
@@ -11,17 +11,18 @@ const scoreText = (score, par) =>
 export function scoreLink(course, round, date, origin = location.origin) {
   const url = new URL('/', origin)
   const hole = course.holes[0]
-  const layout = artFor(hole)
+  const layout = tidelineFull.holes.find((h) => h.layout === hole.layout)?.layout
   if (date) url.searchParams.set('daily', date)
   else if (course.holes.length === 1 && layout) {
     url.searchParams.set('practice', layout)
     url.searchParams.set('wind', [round.wind.mph, round.wind.heading].join(','))
     url.searchParams.set('beat', round.players[0].scores[0])
-  } else if (
-    round.winds?.length === 9 &&
-    [tideline, coastalNine].some((c) => c.name === course.name)
-  ) {
-    if (course.name === coastalNine.name) url.searchParams.set('course', 'stock')
+  } else if (round.winds?.length === course.holes.length) {
+    const id = [...rankedCourses].find(([, c]) =>
+      c.name === course.name && c.holes.length === course.holes.length,
+    )?.[0]
+    if (!id) return url.href
+    if (id !== 'tideline') url.searchParams.set('course', id)
     url.searchParams.set('wind', round.winds.map((w) => w.mph + ',' + w.heading).join('~'))
     url.searchParams.set(
       'beat',
@@ -32,7 +33,7 @@ export function scoreLink(course, round, date, origin = location.origin) {
 }
 export function sharedWind(params, count = 1) {
   const raw = params.get('wind')
-  if (!raw || raw.length > 300) return
+  if (!raw || raw.length > 32 * count) return
   const winds = raw.split('~').map((pair) => {
     const [mph, heading] = pair.split(',').map(Number)
     return { mph, heading }
@@ -120,9 +121,8 @@ export function addSharing(wrap, course, round, date) {
   })
   button('Save scorecard', async () => {
     try {
-      const art = artFor(course.holes[round.hole])
       const image = new Image()
-      image.src = art ? '/golf/holes/' + art + '.webp' : '/art/tideline-links.webp'
+      image.src = holeArt(course.holes[round.hole])
       await Promise.all([image.decode(), document.fonts.ready])
       const a = document.createElement('a')
       a.download = 'AstraLinks-' + (date || 'scorecard') + '.png'

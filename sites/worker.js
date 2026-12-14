@@ -1,12 +1,8 @@
 import { dailyHole } from '../src/golf/daily.js'
-import { tideline, coastalNine } from '../src/golf/course.js'
+import { rankedCourses as courses } from '../src/golf/course.js'
 import { newRound, takeShot, nextHole, newWind } from '../src/golf/round.js'
 import { replay, handleError } from '../src/golf/verification.js'
 
-const courses = new Map([
-  ['tideline', tideline],
-  ['stock', coastalNine],
-])
 const hex = (data) =>
   Array.from(new Uint8Array(data), (n) => n.toString(16).padStart(2, '0')).join('')
 const secret = (n = 32) => hex(crypto.getRandomValues(new Uint8Array(n)))

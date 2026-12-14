@@ -5,13 +5,9 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { newRound, nextHole, takeShot, newWind } from '../src/golf/round.js'
-import { tideline, coastalNine } from '../src/golf/course.js'
+import { rankedCourses as courses } from '../src/golf/course.js'
 import { dailyHole } from '../src/golf/daily.js'
 
-const courses = new Map([
-  ['tideline', tideline],
-  ['stock', coastalNine],
-])
 const secret = () => randomBytes(32).toString('hex')
 const digest = (key) => createHash('sha256').update(key).digest('hex')
 const week = 7 * 86400000

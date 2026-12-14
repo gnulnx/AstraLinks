@@ -15,16 +15,21 @@ export function buildLand(world, hole, terrain, grass, clock) {
   const pos = [],
     faces = [],
     cut = [],
-    rim = []
+    rim = [],
+    west = []
   const across = terrain.plan ? 244 : 176
   function row(z) {
     const x = terrain.edge.shoreAt(z)
+    const left = terrain.edge.westAt?.(z) ?? -240
+    if (terrain.edge.westAt) west.push([left, height(left, z), z])
     const width = Math.min(82, 240 + x)
     const base = pos.length / 3
     rim.push([x, height(x, z), z])
     for (let i = 0; i <= across; i++) {
       const u = i / across
-      const px = terrain.plan ? x - (240 + x) * u : x - width * u - (240 + x - width) * u ** 6
+      const px = terrain.plan
+        ? Math.max(left, x - (x - left) * u)
+        : x - width * u - (240 + x - width) * u ** 6
       const y = height(px, z)
       pos.push(px, y, z)
       cut.push(
@@ -52,8 +57,10 @@ export function buildLand(world, hole, terrain, grass, clock) {
     uniforms: {
       clock,
       hayfield: { value: hole.layout === 'hayfield' },
+      woodland: { value: hole.layout === 'blowdown' },
+      marsh: { value: hole.layout === 'ebb' },
       bog: { value: hole.layout === 'bog' },
-      quarry: { value: hole.layout === 'quarry' },
+      quarry: { value: ['quarry', 'cathedral', 'staircase'].includes(hole.layout) },
       grass: { value: grass },
     },
     vertexShader: `
@@ -67,7 +74,7 @@ export function buildLand(world, hole, terrain, grass, clock) {
     fragmentShader:
       grain +
       `
-      uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
+      uniform bool woodland; uniform bool marsh; uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
       varying vec3 p,norm;
       varying vec4 mask;
       float insideCut(float v){
@@ -100,11 +107,29 @@ export function buildLand(world, hole, terrain, grass, clock) {
         float sand=insideCut(mask.w);
         col=mix(col,vec3(.34,.31,.13),insideCut(mask.w/1.072));
         col=mix(col,vec3(.89,.76,.52),sand);
+        #ifdef DUSK
+          col*=vec3(1.08,.963,.93);
+        #endif
         float light=sun-.63+green*(slope-.33)*1.39;
         col*=vec3(.97,.98,1.02)+light*vec3(.91,.68,.35);
         col*=1.+(detail-.22)*mix(.68,.31,green)+.11*stipple*exp(-d*.07);
         col*=.94+.08*noise(q*.77)+.038*fleck;
         col+=vec3(.122,.091,.015)*smoothstep(-54.,-12.,q.x)*(1.-smoothstep(-18.,4.,q.x))*fringe;
+        if(woodland){
+          col=mix(col,vec3(.13,.26,.105)+mottle*.18,(1.-fringe)*(1.-sand)*.84);
+          float ray=smoothstep(.5,.92,noise(vec2(q.x*.09+q.y*.16,clock*.041)));
+          col*=.81+.37*ray;
+          if(p.y<.49){
+            vec2 flow=vec2(q.x*1.47,q.y*.86-clock*2.1);
+            float foam=noise(flow+noise(flow*.36)*2.);
+            col=mix(vec3(.07,.245,.27),vec3(.68,.87,.86),smoothstep(.44,.98,foam));
+          }
+        }
+        if(marsh && p.y<1.6){
+          if(p.y<.075)discard;
+          vec3 mud=mix(vec3(.26,.23,.20),vec3(.76,.65,.43),.43*fleck+.35*mottle);
+          col=mix(mud,col+vec3(.13,.052,0.),smoothstep(.47,1.3,p.y+.27*mottle));
+        }
         if(bog && p.y<.3){
           float ripple=noise(vec2(q.x*.62,q.y*4.+clock*.59));
           vec3 pond=mix(vec3(.11,.29,.31),vec3(.63,.8,.81),ripple);
@@ -133,10 +158,10 @@ export function buildLand(world, hole, terrain, grass, clock) {
     depthWrite: false,
   })
   addMesh(world, ground, shadows).receiveShadow = true
-  return rim
+  return west.length ? rim.concat(west.reverse()) : rim
 }
 
-export function granite(world, rim, chart, stacks) {
+export function granite(world, rim, chart, stacks, plan, clock) {
   const r = random(708)
   const pos = [],
     faces = [],
@@ -148,7 +173,7 @@ export function granite(world, rim, chart, stacks) {
   const join = (a, b, c, d) => faces.push(a, b, d, b, c, d)
   // Jointed reef. Each block has a tilted cap, a chipped upper bevel and
   // a dark, undercut base. Clusters share the strike of the bedrock.
-  function block(x, y, z, w, h, d, angle = 0.45) {
+  function block(x, y, z, w, h, d, angle = 0.45, tilt = 0.057) {
     const n = 7,
       base = pos.length / 3,
       shade = 0.7 + r() * 0.48,
@@ -168,10 +193,11 @@ export function granite(world, rim, chart, stacks) {
         const [dx, dz, slope] = edges[i],
           scale = [1.13, 1, 0.68 + r() * 0.25][j]
         const yy = [y - h, y - h * (0.07 + r() * 0.18) + slope, y + slope][j]
-        point(x + dx * scale + (j - 2) * h * 0.057, yy, z + dz * scale, shade * (j === 2 ? 1.15 : 1))
+        point(x + dx * scale + (j - 2) * h * tilt, yy, z + dz * scale, shade * (j === 2 ? 1.15 : 1))
         const a = base + j * n + i,
           b = base + j * n + ((i + 1) % n)
         if (j) join(a, b, b - n, a - n)
+        if (j === 0 && y - h > 0 && i > 0 && i < n - 1) faces.push(base, b, a)
         if (j === 2 && i > 0 && i < n - 1) faces.push(base + 2 * n, a, b)
       }
     }
@@ -193,6 +219,10 @@ export function granite(world, rim, chart, stacks) {
     along += Math.hypot(xx - x, zz - z)
     if (along < 1.25) return
     along = 0
+    if (plan?.layout === 'cathedral' && z < -142 && z > -364) {
+      chart.mark(x, z)
+      return
+    }
     const angle = Math.atan2(x - xx, zz - z)
     for (let j = 0; j < 3; j++) {
       const shift = [0, 1.2, 3.1][j] + r() * 0.93
@@ -236,6 +266,78 @@ export function granite(world, rim, chart, stacks) {
     [-2, -243, 14, 8],
   ])
     stack(x, z, w, h, Math.ceil(w * 3.6))
+  if (plan?.layout === 'glass') {
+    for (let i = 0; i < 90; i++) {
+      const z = -146 + (r() - 0.5) * 41
+      const gap = Math.abs(z + 146) < 7
+      const h = gap ? 20 + r() * 4 : 14 + r() * 16
+      block((gap ? 65 : 60) + r() * 12, h, z, 4 + r() * 4, h + 2, 3 + r() * 2, 0.2, 0.04)
+    }
+    for (let j = 0; j < 32; j++) {
+      const z = -146 + (r() - 0.5) * 42
+      if (Math.abs(z + 146) > 5) block(52 + r() * 14, 1 + 6 * r(), z, 3, 10, 3)
+    }
+  }
+  if (plan?.layout === 'cathedral') {
+    // Deep recesses between the crumbling buttresses at the back of the beach.
+    for (let n = 134; n < 452; n += 2.4) {
+      const x = -49 - 6 * Math.cos(0.05 * n) + Math.max(0, n - 314) * 0.4
+      const roof = 34 + 7 * Math.sin(n * 0.063) + r() * 6
+      const opening = Math.max(0, 1 - ((n - 218) / 13) ** 2, 1 - ((n - 321) / 11) ** 2)
+      block(x - 3, roof, -n, 5 + r() * 3, roof - 3 - 14 * Math.sqrt(opening), 3 + r() * 2, 0.11, 0.026)
+      if (!opening) block(x + 1, 7 + r() * 8, -n, 3, 12, 3, 0.38)
+    }
+    // Three uneven granite ribs. Clear the flight path at (80,14,-386).
+    for (let i = -13; i <= 13; i++)
+      for (let k = -1; k <= 1; k++) {
+        const x = i * 2.55,
+          depth = 1 - (x / 34) ** 2
+        const top = 30 + 12 * depth + r() * 6
+        const underside = 29 * Math.sqrt(Math.max(0, 1 - (x / 21) ** 2))
+        block(80 + x, top, -386 + k * 6 + r() * 2, 4 + r() * 2, top - underside + 3 + r() * 2, 6, 0.4, 0.03)
+      }
+    for (const [x, z] of [
+      [60, -375],
+      [105, -386],
+      [108, -405],
+      [59, -402],
+    ]) {
+      for (let i = 0; i < 19; i++) {
+        const y = 7 + 16 * r()
+        block(x + r() * 11 - 5, y, z + r() * 14 - 7, 3 + r() * 2, y + 3, 4, 0.2, 0.08)
+      }
+    }
+  }
+  if (plan?.layout === 'staircase') {
+    for (let i = 0; i < 200; i++) {
+      const a = r() * TAU,
+        k = Math.sqrt(r()) * 1.16
+      const x = 83 + 29 * k * Math.sin(a),
+        z = -360 + 21 * k * Math.cos(a)
+      const y = 9.7 - k * 1.2 + r() * 1.7
+      block(x, y, z, 3 + r() * 3, y + 2, 3 + r() * 3)
+    }
+    stack(61, -382, 24, 17, 108)
+    stack(98, -385, 22, 14, 82)
+  }
+  if (plan?.impact) {
+    const [x, z] = plan.impact
+    for (const side of [-1, 1])
+      for (let j = 0; j < 42; j++) {
+        const d = r() * 27 - 12
+        const y = (0.5 + r() * 0.5) * (side > 0 ? 10 - 0.34 * Math.abs(d) : 15 - 0.48 * Math.abs(d))
+        block(
+          x + d,
+          y,
+          z + side * (7 + 0.22 * d + 4 * r()),
+          1.3 + r() * 2.4,
+          y + 3,
+          1 + r() * 1.5,
+          side * 0.22,
+          -0.31,
+        )
+      }
+  }
   const g = geometry(pos, faces)
   g.setAttribute('shade', new T.Float32BufferAttribute(tint, 1))
   addMesh(
@@ -243,6 +345,7 @@ export function granite(world, rim, chart, stacks) {
     g,
     new T.ShaderMaterial({
       side: T.DoubleSide,
+      uniforms: { t: clock, slot: { value: new T.Vector2(...(plan?.impact ?? [5000, 5000])) } },
       vertexShader: `
       attribute float shade;
       varying float tint;
@@ -256,6 +359,8 @@ export function granite(world, rim, chart, stacks) {
         `
       varying float tint;
       varying vec3 p;
+      uniform float t;
+      uniform vec2 slot;
       void main(){
         vec3 n=normalize(cross(dFdx(p),dFdy(p)));
         vec3 eye=normalize(cameraPosition-p);
@@ -278,6 +383,10 @@ export function granite(world, rim, chart, stacks) {
         col+=vec3(.94,.84,.62)*shine*(.13+wet)*grit;
         col+=vec3(.13,.18,.20)*wet*max(0.,n.y);
         col+=vec3(.32,.25,.09)*smoothstep(.66,.84,flake)*smoothstep(6.,11.,p.y)*max(0.,n.y);
+        float age=mod(t+2.,9.)-4.;
+        float stream=noise(vec2(p.x*.94+p.z*1.3,p.y*.16+t*1.5));
+        float spray=(1.-smoothstep(9.,21.,distance(p.xz,slot)))*smoothstep(.24,1.6,age)*(1.-smoothstep(2.,5.,age));
+        col=mix(col,vec3(.87,.96,1.),spray*smoothstep(.34,.84,stream+.23*grit));
         gl_FragColor=vec4(haze(col,distance(p,cameraPosition)),1.);
       }`,
     }),

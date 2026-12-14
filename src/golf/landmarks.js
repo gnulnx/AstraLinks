@@ -1,3 +1,4 @@
+import { fishingBoat } from './atlantic-life.js'
 import * as T from 'three'
 import { V, paint, rod, addMesh, random } from './geometry.js'
 
@@ -117,9 +118,18 @@ export function landmarks(world, terrain) {
     ])
       cottage(x, n, 0.86, 0.72)
   }
-  if (plan.layout === 'home') {
+  if (plan.layout === 'home' || plan.layout === 'lastlight') {
+    const dusk = plan.layout === 'lastlight'
+    if (dusk) glass.emissive.set('#ffad4b')
     // Two shingled wings, a glazed upper story and an open veranda.
-    const g = cottage(19, 560, 1.45, -0.18, cream, iron)
+    const g = dusk ? cottage(24, 476, 1.45, -0.18, cream, iron) : cottage(19, 560, 1.45, -0.18, cream, iron)
+    if (dusk) {
+      // The ninth green lies across the porch from the finishing flag.
+      const green = addMesh(world, new T.SphereGeometry(1, 40, 14), paint('#92b943'), -12, 20, -455)
+      green.scale.set(19, 2.25, 15)
+      rod(world, cream, V(-14, 22, -456), V(-14, 27, -456), 0.085)
+      box(world, red, -13, 26.45, -456, 2, 1, 0.15)
+    }
     for (const s of [-1, 1]) {
       box(g, cream, s * 9, 1, 0, 6.4, 9, 9)
       box(g, iron, s * 9, 6, 0, 7, 5, 5).rotation.x = Math.PI / 4
@@ -141,12 +151,22 @@ export function landmarks(world, terrain) {
     addMesh(g, new T.ConeGeometry(3.1, 3, 4), red, 0, 12.8, 0).rotation.y = Math.PI / 4
     rod(g, iron, V(0, 14, 0), V(0, 18, 0), 0.09)
     box(g, red, 1.2, 17.25, 0, 2.4, 1.35, 0.07)
-    birches([
-      [-17, 550],
-      [50, 556],
-      [-29, 532],
-      [-116, 368],
-    ])
+    if (dusk)
+      birches([
+        [-36, 458],
+        [-7, 484],
+        [51, 485],
+        [67, 456],
+        [-58, 295],
+        [-68, 201],
+      ])
+    else
+      birches([
+        [-17, 550],
+        [50, 556],
+        [-29, 532],
+        [-116, 368],
+      ])
   }
   if (plan.layout === 'hayfield') {
     cottage(41, 177, 1.12, -0.38)
@@ -226,5 +246,130 @@ export function landmarks(world, terrain) {
           x = n * 0.16 + side * (29 + r() * 4)
         box(world, stone, x, height(x, -n) - 5, -n, 3 + r() * 3, 10 + r() * 4, 3 + r()).rotation.y = r() * 0.3
       }
+  }
+  if (plan.layout === 'landing' || plan.layout === 'lastlight') {
+    const distant = plan.layout === 'lastlight'
+    const dx = distant ? 103 : 0,
+      dz = distant ? -120 : 0
+    // Fishing stages sit above high water, with their own pilings.
+    for (const [u, v, a] of [
+      [83, 333, 0.2],
+      [98, 351, -0.38],
+      [88, 372, 0.15],
+      [115, 367, -0.42],
+    ]) {
+      const x = u + dx,
+        z = dz - v
+      const dock = cottage(x, -z, 1.06, a, u === 98 ? cream : red)
+      dock.position.y = 4.5
+      box(dock, wood, 0, -0.32, 0, 19, 0.65, 13)
+      for (const i of [-8, -4, 0, 4, 8]) for (const k of [-5, 5]) box(dock, wood, i, -2.9, k, 0.54, 7, 0.54)
+      for (let j = 0; j < 4; j++) {
+        box(dock, wood, -6 + 1.6 * j, 0.58, 5.3, 1.46, 1.15, 1.43)
+        box(dock, iron, -6 + 1.6 * j, 0.6, 5.3, 0.21, 1.2, 1.48)
+      }
+    }
+    box(world, wood, 94 + dx, 3.6, dz - 319, 44, 0.73, 4)
+    for (let j = 0; j < 12; j++)
+      for (const s of [-1, 1]) box(world, iron, 73 + dx + j * 3.8, 2, dz - 319 + s * 1.85, 0.41, 5.3, 0.41)
+    for (let j = 0; j < 25; j++) {
+      const x = 68 + dx + r() * 76,
+        z = dz - 245 - r() * 62
+      rod(world, j % 2 ? cream : red, V(x, -0.2, z), V(x, 1.1, z), 0.61, 0.33)
+      rod(world, iron, V(x, 1, z), V(x, 2, z), 0.08)
+    }
+  }
+  if (plan.layout === 'ebb') {
+    fishingBoat(world, 74, -227, true)
+    for (let i = 0; i < 33; i++) {
+      const x = -145 + 9 * i,
+        z = -580 - 0.1 * x
+      box(world, wood, x, 8, z, 9.2, 1, 4.2).rotation.y = 0.1
+      for (const k of [-1, 1]) {
+        box(world, wood, x, 3, z + k * 1.45, 0.58, 11, 0.62)
+        box(world, iron, x, 8.7, z + k * 1.4, 9.2, 0.31, 0.26).rotation.y = 0.1
+        rod(world, wood, V(x, 1, z + k), V(x + 9, 7, z + k - 0.9), 0.27)
+      }
+    }
+    cottage(-113, 245, 1.1, 0.56)
+  }
+
+  if (plan.layout === 'blowdown') {
+    const bark = paint('#53341f'),
+      end = paint('#d59651'),
+      moss = paint('#5e742c')
+    for (const [x, n, dx, dz] of [
+      [-4, 210, -17, -11],
+      [49, 242, 22, -12],
+      [-66, 335, -23, 4],
+      [-1, 173, -19, -18],
+      [-72, 408, -22, -10],
+    ]) {
+      const a = V(x, height(x, -n) + 1, -n),
+        b = V(x + dx, height(x + dx, -n + dz) + 0.36, -n + dz)
+      rod(world, bark, a, b, 1.23, 0.28, 9).castShadow = true
+      rod(world, end, b, b.clone().lerp(a, 0.035), 0.31, 0.34)
+      for (let j = 0; j < 16; j++) {
+        const stem = a.clone().lerp(b, r() * 0.15)
+        const tip = a.clone().add(V(r() * 6 - 3, r() * 5, r() * 7 - 3))
+        rod(world, bark, stem, tip, 0.52, 0.085, 6)
+        const branch = a.clone().lerp(b, 0.22 + 0.76 * r())
+        rod(world, bark, branch, branch.clone().add(V(-2, r() * 3, 4 * r() - 2)), 0.21, 0.036)
+      }
+    }
+    const rock = new T.DodecahedronGeometry(1)
+    for (let i = 0; i < 150; i++) {
+      const n = 293 + r() * 152,
+        x = (n < 351 ? -12 : -21) + 7 * (r() > 0.5 ? 1 : -1) + 4 * Math.sin(n * 0.12) + r() * 3 - 1.5
+      const size = 0.44 + r() * 1.7,
+        y = height(x, -n)
+      addMesh(world, rock, i % 3 ? stone : moss, x, y, -n).scale.set(size, 0.84 * size, 1.3 * size)
+    }
+    birches([
+      [-87, 400],
+      [-8, 411],
+      [58, 235],
+    ])
+  }
+  if (plan.layout === 'staircase') {
+    // The other side of the chasm, seen from the bluff above.
+    const chip = paint('#91be4d'),
+      dune = paint('#94833e'),
+      spruce = paint('#163d35')
+    for (const [x, z, w, h, m] of [
+      [83, -360, 29, 21, dune],
+      [74, -358, 19, 15, chip],
+      [91, -363, 12, 11, chip],
+      [62, -365, 6, 4, cream],
+    ]) {
+      const y = m === dune ? 10 : 11
+      addMesh(world, new T.SphereGeometry(1, 26, 12), m, x, y, z).scale.set(w, m === dune ? 1.7 : 1.1, h)
+    }
+    for (let i = 0; i < 23; i++) {
+      const x = 48 + r() * 64,
+        z = -374 - r() * 9
+      const y = 10 + r() * 6
+      rod(world, wood, V(x, 7, z), V(x, y + 8, z), 0.42)
+      for (let j = 0; j < 3; j++)
+        rod(world, spruce, V(x, y + 2 * j, z), V(x, y + 9 + 3 * j, z), 3.2 - 0.59 * j, 0.1, 7)
+    }
+    rod(world, cream, V(86, 11, -358), V(86, 16, -358), 0.095)
+    box(world, red, 87, 15.5, -358, 2, 1.14, 0.13)
+  }
+  if (plan.layout === 'glass') {
+    birches([
+      [-42, 175],
+      [-55, 181],
+      [-24, 213],
+      [4, 224],
+      [23, 222],
+      [44, 213],
+      [57, 204],
+      [75, 185],
+      [86, 137],
+      [-92, 119],
+      [62, 50],
+      [-81, 67],
+    ])
   }
 }

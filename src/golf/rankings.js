@@ -1,12 +1,8 @@
 import './rankings.css'
 import { dailyHole } from './daily.js'
-import { tideline, coastalNine } from './course.js'
+import { rankedCourses } from './course.js'
 const $ = (id) => document.getElementById(id)
-const official = new Map([
-  ['daily', dailyHole().course],
-  ['tideline', tideline],
-  ['stock', coastalNine],
-])
+const official = new Map([['daily', dailyHole().course], ...rankedCourses])
 const key = 'astralinks.player'
 async function api(path, body) {
   const token = localStorage.getItem(key)
@@ -139,10 +135,11 @@ export function rankings(menu, start, practice) {
       if (version === revision) status.textContent = err.message
     }
   }
+  const tabs = { tideline: 'Front 9', back: 'Back 9', full: 'Full 18' }
   for (const [value, course] of official) {
     const btn = document.createElement('button')
     btn.value = value
-    btn.textContent = course.name
+    btn.textContent = (official.has('full') && tabs[value]) || course.name
     btn.onclick = () => open(value)
     $('boardCourses').append(btn)
   }

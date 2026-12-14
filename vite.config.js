@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { localFeatures } from './features.js'
 import { defineConfig } from 'vite'
 
@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => {
   const features = localFeatures(mode)
   return {
     define: {
+      'import.meta.env.VITE_HOLE_ART': JSON.stringify(readdirSync('public/golf/holes')),
       'import.meta.env.VITE_LAN': JSON.stringify(features.lan),
       'import.meta.env.VITE_BUILDER': JSON.stringify(features.builder),
       'import.meta.env.VITE_SHARE_ORIGIN': JSON.stringify(

@@ -1,3 +1,4 @@
+import { atlantic } from './atlantic.js'
 // Survey rows are [yards from tee, centre, half width, altitude].
 // Each hole uses the same survey for the flyby, lie map and shot physics.
 export const surveys = new Map()
@@ -536,3 +537,5 @@ register({
     [36, 32, 472, 27, 531],
   ],
 })
+
+for (const plan of atlantic) register(plan)

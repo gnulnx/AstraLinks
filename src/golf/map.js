@@ -51,6 +51,15 @@ export function drawMap(canvas, h, ball = null, full = false, view = null) {
   }
   c.lineTo(w, k)
   c.fill()
+  if (edge.westAt) {
+    c.beginPath()
+    c.moveTo(0, 0)
+    for (let py = 0; py <= k; py += 2) {
+      c.lineTo(ox + edge.westAt((py - oz) / scale) * scale, py)
+    }
+    c.lineTo(0, k)
+    c.fill()
+  }
   c.beginPath()
   c.moveTo(0, 0)
   for (let px = 0; px <= w; px += 2) {
@@ -74,7 +83,7 @@ export function drawMap(canvas, h, ball = null, full = false, view = null) {
   }
   if (isCoastal(h)) {
     // Sample actual playable contours, including the waist of the green.
-    const fills = { Fairway: '#779960', Green: '#c3de82', Bunker: '#e5c48b' }
+    const fills = { Water: '#528e94', Fairway: '#779960', Green: '#c3de82', Bunker: '#e5c48b' }
     for (let y = 0; y < k; y++) {
       for (let x = 0; x < w; x++) {
         const key = lie(h, { x: (x - ox) / scale, z: (y - oz) / scale }, edge)
@@ -124,7 +133,7 @@ export function drawMap(canvas, h, ball = null, full = false, view = null) {
     for (const p of h.bunkers) oval(p, p.rx, p.rz, '#e5c48b')
     oval(h.pin, 15, 15, '#b9cc80')
   }
-  for (const p of h.water) oval(p, p.rx, p.rz, '#65a9ae')
+  if (!isCoastal(h)) for (const p of h.water) oval(p, p.rx, p.rz, '#65a9ae')
   for (const p of h.trees) {
     oval(p, 4, 4, '#132f24')
     oval({ x: p.x - 1, z: p.z - 1 }, 2.5, 2.5, '#54784c')

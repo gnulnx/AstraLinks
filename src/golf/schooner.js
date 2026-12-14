@@ -2,7 +2,7 @@ import * as T from 'three'
 import { V, geometry, addMesh, paint, rod } from './geometry.js'
 
 // A two-masted fishing schooner riding at anchor off the outer shelf.
-export function schooner(world,x=55,z=-160) {
+export function schooner(world,x=55,z=-160,returning=false) {
   const ship = new T.Group()
   world.add(ship)
   const tar = paint('#152735'),
@@ -123,6 +123,11 @@ export function schooner(world,x=55,z=-160) {
     line(a, b, 0.18, oak)
   ship.rotation.y = -0.34
   return (t) => {
+    if(returning){
+      ship.position.x=x+23*Math.sin(t*.043)
+      ship.position.z=z-13*Math.cos(t*.043)
+      ship.rotation.y=-.043*t
+    }
     ship.position.y = 0.24 * Math.sin(t * 1.16)
     ship.rotation.z = 0.028 * Math.sin(t * 1.24)
     ship.rotation.x = 0.065 * Math.cos(t * 0.97)

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGolfHost } from '../server/host.js'
+import { tidelineBack } from '../src/golf/course.js'
 
 test('rankings reserve handles, verify rounds and keep tied best scores across restarts', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'rank-'))
@@ -55,5 +56,17 @@ test('rankings reserve handles, verify rounds and keep tied best scores across r
     ],
   )
   assert.equal(board.personal.name, 'Fore')
+  for (const [id, count] of [['back', 9], ['full', 18]]) {
+    if (tidelineBack.holes.length < 9) {
+      await api(id + '/start', {}, a.token, 404)
+      continue
+    }
+    const { ticket, winds } = await api(id + '/start', {}, a.token)
+    assert.equal(winds.length, count)
+    const shots = Array(count * 12).fill({ club: 5, aim: 0, power: 0.001, timing: 0 })
+    const result = await api(id + '/finish', { ticket, shots, score: shots.length }, a.token)
+    assert.equal(result.score, shots.length)
+    assert.deepEqual((await api(id)).rows.map((r) => r.name), [a.name])
+  }
   assert.deepEqual((await api('tideline')).rows, [])
 })

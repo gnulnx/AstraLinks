@@ -9,7 +9,7 @@ import { roundDisplay, clubPicker } from './display.js'
 import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './swing.js'
 import { createScene, HOLE_FLYOVER_MS } from './scene.js'
 import { isCoastal } from './cove.js'
-import { tideline, coastalNine, distance, lie, bearing } from './course.js'
+import { tideline, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
 import {
   clubs,
   newRound,
@@ -40,7 +40,8 @@ function refreshLobby() {
   const saved = savedSolo()
   $('resume').hidden = !saved
   if (saved)
-    $('resume').textContent = 'Resume ' + saved.course.name + ' · Hole ' + (saved.round.hole + 1)
+    $('resume').textContent =
+      'Resume ' + saved.course.name + ' · Hole ' + holeNumber(saved.course, saved.round.hole)
   $('dailyName').textContent = dailyHole().hole.name
 }
 document.addEventListener('visibilitychange', () => {
@@ -125,8 +126,7 @@ function switchScreen(s) {
     resetSwing()
   }
   screen = s
-  for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game'])
-    $(id).hidden = id !== s
+  for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game']) $(id).hidden = id !== s
 }
 let challengeTarget = null
 const menu = clubhouse(builderEnabled ? library : () => [], (selection) => {
@@ -134,22 +134,17 @@ const menu = clubhouse(builderEnabled ? library : () => [], (selection) => {
   challengeTarget = null
   sharedWinds = null
 })
-menu.load(
-  params.get('course') === 'stock' && !params.get('practice') ? 'stock' : 'tideline',
-  params.get('practice'),
-)
+menu.load(params.get('course'), params.get('practice'))
 sharedWinds = sharedWind(params, course.holes.length)
 if (sharedWinds) {
   const target = Number(params.get('beat'))
   if (Number.isInteger(target) && target >= 1 && target <= 12 * course.holes.length) {
     challengeTarget = target
-    $('selectionMode').textContent =
-      'Challenge  /  Beat ' + target + (target === 1 ? ' stroke' : ' strokes')
+    $('selectionMode').textContent = 'Challenge  /  Beat ' + target + (target === 1 ? ' stroke' : ' strokes')
     $('soloLabel').textContent = 'Play challenge'
   }
 }
 refreshLobby()
-$('routing').onclick = () => $('routeCard').showModal()
 function closeDialog() {
   if (modal.open) modal.close()
   dialogKey = ''
@@ -227,7 +222,7 @@ if (builderEnabled) {
   )
   $('builder').onclick = () => {
     const entry = menu.current()
-    if (entry.course === tideline) openEditor(coastalNine)
+    if (entry.preview) openEditor(coastalNine)
     else openEditor(entry.course, entry.course === coastalNine ? '' : entry.id)
     switchScreen('editor')
   }
@@ -238,9 +233,7 @@ function playingSurface() {
     scene ??= createScene($('world'))
   } catch (e) {
     console.error(e)
-    leave(
-      'The 3D course needs WebGL 2. Enable browser hardware acceleration and reopen AstraLinks.',
-    )
+    leave('The 3D course needs WebGL 2. Enable browser hardware acceleration and reopen AstraLinks.')
     return false
   }
   if (!frame) frame = requestAnimationFrame(animate)
@@ -264,15 +257,13 @@ function updateControls() {
   if ($('club').disabled) bag.close()
   const flyoverButton = $('flyover')
   flyoverButton.disabled = !canPreview() || Boolean(swingState)
-  flyoverButton.querySelector('span').textContent =
-    flyoverStart === null ? 'Fly over hole' : 'End flyover'
+  flyoverButton.querySelector('span').textContent = flyoverStart === null ? 'Fly over hole' : 'End flyover'
 }
 function stopFlyover() {
   if (flyoverStart === null) return
   flyoverStart = null
   updateControls()
-  if (document.activeElement === $('flyover') && ownTurn())
-    $('swing').focus({ preventScroll: true })
+  if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({ preventScroll: true })
 }
 function aimChange(degrees) {
   aim += (degrees * Math.PI) / 180
@@ -355,19 +346,14 @@ function refresh(reset = true) {
     resetSwing()
   }
   readout()
-  $('courseLabel').textContent = isCoastal(h)
-    ? 'TIDELINE LINKS  /  MAINE'
-    : course.name.toUpperCase()
+  $('courseLabel').textContent = isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
   $('holeLabel').textContent = h.name
+  const number = holeNumber(course, round.hole)
+  let section = String(course.holes.length).padStart(2, '0')
+  if (course.holes.length === 1 && Number.isInteger(course.practice)) section = 'PRACTICE'
+  else if (course.holes.length === 9 && number > 9) section = 'BACK 9'
   $('holeStats').textContent =
-    course.holes.length === 1 && Number.isInteger(course.practice)
-      ? 'HOLE ' + String(course.practice).padStart(2, '0') + '  /  PRACTICE  ·  PAR ' + h.par
-      : 'HOLE ' +
-        String(round.hole + 1).padStart(2, '0') +
-        ' / ' +
-        String(course.holes.length).padStart(2, '0') +
-        '   ·   PAR ' +
-        h.par
+    'HOLE ' + String(number).padStart(2, '0') + ' / ' + section + '  ·  PAR ' + h.par
   $('ownership').classList.toggle('solo', !socket && !ranked)
   $('ownership').textContent = flight
     ? 'BALL IN PLAY'
@@ -402,9 +388,7 @@ function showCard() {
   const { wrap, art } = scorecard(course, round)
   if (!done && socket && seat === 1) wrap.append(para('Player 1 advances the round.'))
   if (done && daily) {
-    const info = para(
-      ranked.result.name + '  ·  Daily rank #' + ranked.result.rank + '  ·  ' + ranked.date,
-    )
+    const info = para(ranked.result.name + '  ·  Daily rank #' + ranked.result.rank + '  ·  ' + ranked.date)
     info.className = 'posted'
     wrap.append(info)
   } else if (done && ranked) {
@@ -413,12 +397,10 @@ function showCard() {
   }
   if (done && round.target) {
     const total = round.players[0].scores.reduce((a, b) => a + b, 0)
-    const message =
-      total < round.target ? 'Challenge won' : total === round.target ? 'Tied' : 'Try again'
+    const message = total < round.target ? 'Challenge won' : total === round.target ? 'Tied' : 'Try again'
     wrap.append(para(message + '  ·  Your score ' + total + '  /  Target ' + round.target))
   }
-  if (done && round.players.length === 1)
-    addSharing(wrap, course, round, daily ? ranked.date : null)
+  if (done && round.players.length === 1) addSharing(wrap, course, round, daily ? ranked.date : null)
   const actions = done
     ? [['Clubhouse', () => leave()]]
     : socket && seat === 1
@@ -461,12 +443,13 @@ function showCard() {
         startSolo(null)
       },
     ])
-    if (course.holes[0].layout)
+    const nine = course.practice > 9 ? 'back' : 'tideline'
+    if (course.holes[0].layout && rankedCourses.has(nine))
       actions.splice(1, 0, [
         'Play nine',
         () => {
           closeDialog()
-          menu.load('tideline')
+          menu.load(nine)
           startSolo(null)
         },
       ])
@@ -481,7 +464,10 @@ function showCard() {
       },
     ])
   if (!done)
-    actions.push([isSoloRound() ? 'Save & leave' : 'Leave round', isSoloRound() ? () => leave() : confirmExit])
+    actions.push([
+      isSoloRound() ? 'Save & leave' : 'Leave round',
+      isSoloRound() ? () => leave() : confirmExit,
+    ])
   dialog(
     'card' + round.turn + done,
     daily
@@ -513,6 +499,13 @@ function sync() {
   }
   if (!['exit', 'help', 'dailyError'].includes(dialogKey)) closeDialog()
 }
+function skipSunset() {
+  if (flight?.sunset === undefined) return false
+  flight = null
+  sync()
+  return true
+}
+$('world').addEventListener('click', skipSunset)
 function animate(now) {
   frame = 0
   if (screen !== 'game' || !round) return
@@ -538,8 +531,22 @@ function animate(now) {
     direction = flight.shot.aim
     mode = 'flight'
     if (fraction >= 1) {
-      flight = null
-      sync()
+      // The finish is local to the viewer. Never hold a network turn open.
+      const sunset =
+        !socket &&
+        round.stage === 'card' &&
+        hole().layout === 'lastlight' &&
+        distance(ball, hole().pin) < 0.01 &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (sunset) {
+        flight.sunset ??= now
+        flyover = (now - flight.sunset) / 5600
+        mode = 'sunset'
+      }
+      if (!sunset || flyover >= 1) {
+        flight = null
+        sync()
+      }
     }
   } else if (flyoverStart !== null) {
     const progress = (now - flyoverStart) / HOLE_FLYOVER_MS
@@ -553,7 +560,7 @@ function animate(now) {
     mode,
     wind: windAt(round),
     flyover,
-    shot,
+    shot: mode === 'sunset' ? null : shot,
     fraction,
     club,
     swingState,
@@ -678,7 +685,10 @@ function isSoloRound() {
 function exitText() {
   if (socket) return 'Leaving closes the round for both players.'
   if (ranked?.id === 'daily') return 'Resume from Daily Hole before midnight UTC.'
-  if (ranked) return 'This ranked round can’t be resumed. Finish all nine holes to post your score.'
+  if (ranked)
+    return (
+      'This ranked round can’t be resumed. Finish all ' + course.holes.length + ' holes to post your score.'
+    )
   if (course.practice) return 'You can restart this hole from Practice at any time.'
   if (isSoloRound() && !round.turn && savedSolo())
     return 'Your previous solo save is still available in the clubhouse.'
@@ -718,13 +728,16 @@ $('flyover').onclick = () => {
   }
 }
 function confirmExit() {
-  const number = String(course.practice || round.hole + 1).padStart(2, '0')
+  const number = String(holeNumber(course, round.hole)).padStart(2, '0')
   const label = ranked?.id === 'daily' ? 'Daily Hole' : 'Hole ' + number
   dialog('exit', label + '  /  ' + hole().name, 'Return to clubhouse?', para(exitText()), [
-    ['Keep playing', () => {
-      closeDialog()
-      sync()
-    }],
+    [
+      'Keep playing',
+      () => {
+        closeDialog()
+        sync()
+      },
+    ],
     [socket ? 'Leave round' : 'Clubhouse', () => leave()],
   ])
   $('modalActions').firstElementChild.classList.add('primary')
@@ -732,6 +745,10 @@ function confirmExit() {
 $('exitGame').onclick = confirmExit
 document.addEventListener('keydown', (e) => {
   if (screen !== 'game' || modal.open) return
+  if (['Escape', 'Enter', ' '].includes(e.key) && skipSunset()) {
+    e.preventDefault()
+    return
+  }
   if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     e.preventDefault()
     if (!e.repeat) $('flyover').click()
@@ -758,11 +775,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (!ownTurn()) return
   const active = document.activeElement
-  if (
-    e.code === 'Space' &&
-    active?.id !== 'flyover' &&
-    !['SELECT', 'INPUT'].includes(active?.tagName)
-  ) {
+  if (e.code === 'Space' && active?.id !== 'flyover' && !['SELECT', 'INPUT'].includes(active?.tagName)) {
     e.preventDefault()
     if (!e.repeat) swing()
   } else if (e.key === 'Escape' && swingState) {
@@ -796,13 +809,9 @@ function connect(token = storedToken(), privateJoin = null) {
   lock = false
   invite = ''
   loadedHole = -1
-  dialog(
-    'connect',
-    privateMatch ? 'PRIVATE MATCH' : 'LAN ROUND',
-    'Connecting…',
-    para('Joining the round.'),
-    [['Cancel', () => leave()]],
-  )
+  dialog('connect', privateMatch ? 'PRIVATE MATCH' : 'LAN ROUND', 'Connecting…', para('Joining the round.'), [
+    ['Cancel', () => leave()],
+  ])
   const ws = new WebSocket(
     (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/socket',
   )
@@ -897,11 +906,7 @@ if (!(lanEnabled && online.restore())) {
   if (lanEnabled && (params.has('lan') || storedToken())) connect()
   else if (boardsEnabled && params.has('daily')) {
     const date = params.get('daily')
-    if (
-      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
-      Number.isFinite(Date.parse(date)) &&
-      date < dailyHole().date
-    ) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && date < dailyHole().date) {
       const archived = dailyHole(Date.parse(date))
       menu.load('tideline', archived.hole.layout)
       sharedWinds = [archived.wind]

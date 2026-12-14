@@ -1,5 +1,6 @@
 import './scorecard.css'
-import { distance, tideline } from './course.js'
+import { distance, holeNumber } from './course.js'
+import { holeArt } from './hole-art.js'
 
 const sum = (values) => values.reduce((a, b) => a + b, 0)
 const relative = (n) => (n === 0 ? 'E' : n > 0 ? '+' + n : '−' + Math.abs(n))
@@ -24,8 +25,7 @@ export function scorecard(course, round) {
   const par = sum(holes.slice(0, hole + 1).map((h) => h.par))
   const wrap = document.createElement('div')
   wrap.className = 'score-lines'
-  const scenic = tideline.holes.find((h) => h.layout === current.layout)
-  const art = scenic ? '/golf/holes/' + scenic.layout + '.webp' : '/art/tideline-links.webp'
+  const art = holeArt(current)
 
   const summary = document.createElement('div')
   summary.className = 'card-summary'
@@ -35,7 +35,7 @@ export function scorecard(course, round) {
       '  ·  Par ' +
       par
     : 'Hole ' +
-      number(practice ? course.practice : hole + 1) +
+      number(holeNumber(course, hole)) +
       '  ·  Par ' +
       current.par +
       '  ·  ' +
@@ -77,7 +77,7 @@ export function scorecard(course, round) {
     const pars = group.map((h) => h.par)
     row(
       'Hole',
-      group.map((_, i) => (practice ? course.practice : start + i + 1)),
+      group.map((_, i) => holeNumber(course, start + i)),
       holes.length <= 9 ? 'Total' : start ? 'In' : 'Out',
     )
     row('Par', pars, sum(pars))
@@ -104,7 +104,7 @@ export function scorecard(course, round) {
   const footer = document.createElement('div')
   footer.className = 'card-total'
   const through = document.createElement('span')
-  through.textContent = practice ? 'Practice' : done ? 'Final' : 'Thru ' + number(hole + 1)
+  through.textContent = practice ? 'Practice' : done ? 'Final' : 'Thru ' + number(holeNumber(course, hole))
   footer.append(through)
   totals.forEach((total, i) => {
     const item = document.createElement('b')

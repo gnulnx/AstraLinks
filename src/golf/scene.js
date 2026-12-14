@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { createGolfer } from './golfer.js'
+import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
 import { headlandPass,courseCamera } from './camera.js'
 import { shotEffects } from './shot-effects.js'
@@ -147,6 +148,8 @@ export function createScene(canvas) {
   function clearWorld() {
     if(!world)return
     cove?.dispose()
+    ocean?.uniforms.chart.value.dispose()
+    ocean=null
     cove=null
     const geometries=new Set(), materials=new Set()
     world.traverse(obj=>{
@@ -178,6 +181,10 @@ export function createScene(canvas) {
       sun.position.set(170,61,center-85)
       sun.color.set('#ffdda4')
       sun.intensity=3.3
+      if (terrain.plan?.gold) {
+        sun.color.set('#ffb166')
+        sun.position.set(65,50,center-210)
+      }
       scene.fog.density=.00096
       cove=buildCove(world,hole,terrain,grass)
     } else {
@@ -280,7 +287,8 @@ export function createScene(canvas) {
         #include <colorspace_fragment>
         }`
     })
-    ocean=waterMat
+    const chart=surfChart()
+    ocean=oceanMaterial(chart, waterMat.uniforms.t, {surf:.72})
     // Keep the ocean outside the shoreline so inland valleys can drop below sea level.
     function seaStrip(start, end, pair) {
       const points = [], indices = []
@@ -288,11 +296,16 @@ export function createScene(canvas) {
       for (let i = -1; i <= count + 1; i++) {
         const along = i < 0 ? -2700 : i > count ? 2700 : start + (end - start) * i / count
         const [a, b] = pair(along)
+        // Densely sample the first 80 yards, then stretch to the horizon.
         const base = points.length / 3
-        points.push(a[0], SEA_LEVEL, a[1], b[0], SEA_LEVEL, b[1])
-        if (base) indices.push(base - 2, base - 1, base, base, base - 1, base + 1)
+        for(let k=0;k<=42;k++) {
+          const f=k===42?1:k*2/Math.hypot(a[0]-b[0],a[1]-b[1])
+          points.push(b[0]+f*(a[0]-b[0]), SEA_LEVEL, b[1]+f*(a[1]-b[1]))
+          const v=base+k
+          if(base && k) indices.push(v-44,v-43,v,v-44,v,v-1)
+        }
       }
-      addMesh(world, geometry(points, indices), waterMat)
+      addMesh(world, geometry(points, indices), ocean)
     }
     seaStrip(xmin, xmax, (x) => [[x, -2700], [x, landEnd(x) + 0.15]])
     seaStrip(zmin, zmax, (z) => [[2700, z], [shoreAt(z) - 0.15, z]])
@@ -306,6 +319,7 @@ export function createScene(canvas) {
     for(let z=landEnd(shoreAt(pin.z));z<zmax;z+=2)coast.push([shoreAt(z),z])
     const cliffPts=[],cliffColor=[],cliffIdx=[]
     coast.forEach(([x,z],i)=>{
+      chart.mark(x,z,2)
       const beyond= z<landEnd(x)+1 ? [0,-1]:[1,0]
       const offset=2+.8*Math.sin(i*.77)
       for(let j=0;j<4;j++){
@@ -496,7 +510,15 @@ export function createScene(canvas) {
     // Leave room for the swing bar on short landscape screens.
     if (mode === 'aim' && width > heightPx)
       look.y -= .42 * (1 - smooth(heightPx, 360, 515))
-    const cut=snap || mode==='flyover' || previousMode==='flyover' || flight ||
+    const sunset=mode==='sunset'
+    const dissolve=sunset?smooth(flyover,0,1):0
+    if(sunset) {
+      const p=dissolve
+      desired.set(44-103*p,26+78*p,-420+68*p)
+      look.set(40+31*p,23+2*p,-449-31*p)
+      fov=51+15*p+17*(1-smooth(camera.aspect,.5,1.3))
+    }
+    const cut=sunset || snap || mode==='flyover' || previousMode==='flyover' || flight ||
       (previousMode==='flight' && camera.position.distanceTo(desired)>16)
     if(cut){camera.position.copy(desired);focus.copy(look);snap=false}
     else{camera.position.lerp(desired,1-Math.exp(-dt*9));focus.lerp(look,1-Math.exp(-dt*9))}
@@ -508,13 +530,14 @@ export function createScene(canvas) {
       const far=T.MathUtils.smoothstep(camera.position.distanceTo(pinGroup.position),25,150)
       pinGroup.scale.setScalar(1.04+far*1.33)
       flag.scale.set(1.15+far*.18,1,1.4)
-      cove.update(time,wind,camera,ballMesh.position)
+      cove.update(time,wind,camera,ballMesh.position,dissolve)
     }
     if (flight) {
       const unitsPerPixel = 2 * camera.position.distanceTo(ballMesh.position) * Math.tan(camera.fov*Math.PI/360) / heightPx
       ballMesh.scale.setScalar(Math.max(1, unitsPerPixel * 6 / .082))
     }
     renderShot(camera, ballMesh, shot, fraction)
+    if(sunset) golfer.body.visible=ballMesh.visible=ballShadow.visible=false
     if(shot?.reaction?.sunk) {
       const drop=smooth(elapsed-shot.reaction.at,-45,90)
       ballMesh.position.y-=drop*.21

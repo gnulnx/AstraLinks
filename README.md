@@ -1,6 +1,6 @@
 # AstraLinks
 
-Play nine holes on the Maine coast in your browser. Tee off at Stormbreak Cove, take on the Daily Hole, or try to beat a friend's score in the same wind. The local edition also includes Course Builder and two-player LAN matches.
+Play either nine or the full 18 at Tideline Links on the Maine coast. Tee off at Stormbreak Cove, take on the Daily Hole, or try to beat a friend's score in the same wind. The local edition also includes Course Builder and two-player LAN matches.
 
 ![AstraLinks at Stormbreak Cove](public/art/astralinks.jpg)
 
@@ -53,11 +53,11 @@ If startup fails on `node:sqlite`, check `node --version`, install Node 24 and r
 
 - **Swing** with Space or the swing button. Tap to start, again near the gold tick for power and once more at the green line for accuracy. Aim with left and right, change clubs with up and down, fly over the hole with V, and enter full screen with F.
 - **Quick Play** saves one round on this device. Use Resume in the clubhouse to continue. The first stroke of another solo round replaces the save. Practice, ranked play and private matches keep their own state.
-- **Practice** lets you pick a single hole. After a round, copy or share your result, or save an illustrated scorecard. Links for Tideline practice and both built-in nine-hole courses include the wind conditions and a score to beat. Challenges are unranked. Custom courses are local to this browser and origin. Use the builder’s JSON export to transfer one.
+- **Practice** lets you pick a single hole. After a round, copy or share your result, or save an illustrated scorecard. Links for Tideline practice and all built-in rounds include the wind conditions and a score to beat. Challenges are unranked. Custom courses are local to this browser and origin. Use the builder’s JSON export to transfer one.
 - **Play a friend** (local only) uses the current course or practice hole. Create a link and send it privately. The second player must select Join match. An unused link lasts 30 minutes. Both players see the same shots. Refresh in the same tab to reclaim your seat within two minutes of disconnecting. Leaving ends the match for both players. Private matches expire after 12 hours.
-- **Daily Hole** rotates through Tideline at midnight UTC. Everyone faces the same wind. Choose a public nickname for one official attempt per day. Each accepted swing is saved on the server, so reopening the daily board resumes play. Practice is unlimited. A link to a previous day opens unranked practice.
-- **Play Ranked** starts a nine-hole competition on the selected built-in course. Pick a public nickname the first time. Returning players go straight to the tee.
-- **Leaderboard** lists each course’s top 50 personal bests and your own rank. Tied scores share a place. Select Finish round after hole nine to post. The server replays the swing inputs against its own course and winds. Finish a ranked nine in the same tab. Reloading loses unsubmitted shots.
+- **Daily Hole** rotates through the front nine of Tideline at midnight UTC. Everyone faces the same wind. Choose a public nickname for one official attempt per day. Each accepted swing is saved on the server, so reopening the daily board resumes play. Practice is unlimited. A link to a previous day opens unranked practice.
+- **Play Ranked** starts a nine- or eighteen-hole competition on the selected built-in course. Pick a public nickname the first time. Returning players go straight to the tee.
+- **Leaderboard** lists each course’s top 50 personal bests and your own rank. Tied scores share a place. Select Finish round after the last hole to post. The server replays the swing inputs against its own course and winds. Finish a ranked round in the same tab. Reloading loses unsubmitted shots.
 
 ### Profiles and saves
 

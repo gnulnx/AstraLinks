@@ -1,3 +1,4 @@
+import { duskHorizon } from './dusk.js'
 import * as T from 'three'
 
 // A signed run-up would require a beach profile. Here the swell hits sheer
@@ -41,17 +42,41 @@ export const grain = `
                mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
   }
   vec3 haze(vec3 color, float d) {
-    return mix(color, vec3(.66,.78,.80), smoothstep(30.,600.,d)*.88);
+    #ifdef DUSK
+      return mix(color, vec3(.76,.54,.57), smoothstep(70.,720.,d)*.81);
+    #else
+      return mix(color, vec3(.66,.78,.80), smoothstep(30.,600.,d)*.88);
+    #endif
   }
 `
 
 const swell = `
-  uniform float t;
+  uniform float t, storm, gold, surf;
+  uniform vec2 impact;
+  // The leading face steepens as the packet shoals in the slot.
+  float packet(vec2 q) {
+    vec2 r=q-impact;
+    float age=mod(t+2.,9.)-4.;
+    float front=(r.x+age*13.+.012*r.y*r.y+.65*sin(r.y*.8+t));
+    return exp(-.004*r.y*r.y-front*front*(front<0.?.13:.026))
+      *smoothstep(-3.,-1.,age)*(1.-smoothstep(0.,.52,age));
+  }
   float phase(vec2 q) { return q.x*.24 + q.y*.075 + 1.21*t + .72*sin(.135*q.y + .42*t); }
 `
-export function addOcean(world, chart, clock) {
-  const water = new T.ShaderMaterial({
-    uniforms: { t: clock, chart: { value: chart.texture } },
+// Use the same travelling crests for both the surveyed coast and the
+// editor's strips. Ponds have a separate still-water material.
+export function oceanMaterial(chart, clock, plan, sunOffset = { value: new T.Vector2(0.24, 0.057) }) {
+  return new T.ShaderMaterial({
+    side: T.DoubleSide,
+    uniforms: {
+      t: clock,
+      sunOffset,
+      chart: { value: chart.texture },
+      storm: { value: plan?.storm ?? 0 },
+      gold: { value: plan?.gold ?? 0 },
+      surf: { value: plan?.surf ?? 1 },
+      impact: { value: new T.Vector2(...(plan?.impact ?? [5000, 5000])) },
+    },
     vertexShader:
       swell +
       `
@@ -59,11 +84,17 @@ export function addOcean(world, chart, clock) {
       void main(){
         p = position;
         float fade=1.-smoothstep(310.,355.,length(p.xz-vec2(0,-268)));
-        p.y += fade*(.48*sin(phase(p.xz))+.16*sin(p.x*.57+p.z*.41+1.73*t)+.09*sin(p.z*.91-t));
+        float a=phase(p.xz);
+        float shape=sin(a)-.19*cos(2.*a);
+        float scale=fade*surf*(1.+storm*.54);
+        float wave=packet(p.xz);
+        p.y += scale*(.56*shape+.18*sin(p.x*.57+p.z*.41+1.73*t)+.10*sin(p.z*.91-t))+wave*4.8;
+        p.x+=scale*.46*cos(a)-wave*.82;
         gl_Position = projectionMatrix * viewMatrix * vec4(p,1.);
       }`,
     fragmentShader:
       grain +
+      duskHorizon +
       swell +
       `
       varying vec3 p;
@@ -83,25 +114,40 @@ export function addOcean(world, chart, clock) {
         float flecks=noise(q*vec2(1.34,4.3)+vec2(.55*t,.92*t)+ripples*1.24);
         ripples+=.46*(flecks-.5);
         float near=1.-smoothstep(1.,16.,edge);
-        float surge=3.6 + 2.4*wash + 2.*(curl-.55);
+        float surge=3.6 + surf*(2.6*wash+1.1*sin(ph*.49)) + 2.*(curl-.55);
         float froth=surge-edge + 3.9*(lacing-.74);
         float foam=smoothstep(-.47,.47,froth+flecks*.74-.39);
         foam=max(foam,(1.-smoothstep(.1,.59,abs(froth+1.7)))*.68);
         float crest=smoothstep(1.38,1.62,breaker+.53*ripples+.22*curl);
+        float crash=packet(q);
+        float age=mod(t+2.,9.)-4.;
+        float ring=length((q-impact)*vec2(.74,1.));
+        float washout=(1.-smoothstep(0.,3.8,age))*step(0.,age)*(1.-smoothstep(2.,9.,abs(ring-age*7.+curl*3.)));
+        foam=max(foam,max(washout,smoothstep(.49,.99,crash+.25*lacing)));
         float shade=.45+.26*breaker+.34*(ripples-.5)+.24*(curl-.7);
         vec3 col=mix(vec3(.035,.20,.305),vec3(.042,.50,.58),shade);
         col=mix(col,vec3(.14,.676,.68),near*(.49+.4*curl));
         col=mix(col,vec3(.58,.82,.79),near*near*.66+.24*crest);
+        col=mix(col,vec3(.09,.21,.30)+col*.49,storm);
+        col=mix(col,vec3(.21,.24,.39)+col*.28,gold);
         col=mix(col,vec3(.94,.981,.89),max(foam,.74*crest)*(.54+.34*lacing+.20*flecks));
         vec3 eye=normalize(p-cameraPosition);
         float sun=pow(max(0.,dot(normalize(eye.xz),normalize(vec2(.50,-1.)))),19.);
         float gilt=smoothstep(.82,1.,ripples*.74+curl*.33+breaker*.12);
-        col+=vec3(1.,.74,.34)*sun*(gilt*1.1+.18+.19*shade);
+        col+=vec3(1.,.74,.34)*sun*(gilt*1.1+.18+.19*shade)*(1.-storm)*(1.-gold);
+        col+=gold*vec3(1.,.48,.14)*pow(max(0.,dot(normalize(eye.xz),normalize(vec2(sunOffset.x,-1.)))),37.)*(.23+gilt+flecks*.48);
         col=mix(col,vec3(.40,.59,.67),.54*smoothstep(130.,450.,d));
-        col=mix(col,vec3(.84,.84,.74),smoothstep(430.,1850.,d)*.91);
+        if(gold>0.) {
+          col=mix(col,sunset(eye,horizon(eye)),smoothstep(480.,1240.,d));
+        } else {
+          col=mix(col,vec3(.84,.84,.74),smoothstep(430.,1850.,d)*.91);
+        }
         gl_FragColor=vec4(col,1.);
       }`,
   })
+}
+export function addOcean(world, chart, clock, plan, sunOffset) {
+  const water = oceanMaterial(chart, clock, plan, sunOffset)
   const surface = new T.PlaneGeometry(500, 716, 280, 400)
   surface.rotateX(-Math.PI / 2).translate(0, 0, -268)
   const pos = surface.attributes.position

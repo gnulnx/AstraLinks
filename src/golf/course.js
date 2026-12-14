@@ -29,7 +29,27 @@ export const narrows = {
         [10,-366],[22,-386],[37,-396],[56,-392],[61,-381]]),
   layout:'narrows',
 }
-export const tideline = {name:'Tideline Links',holes:[stormbreak.holes[0],narrows,...Array.from(surveys.values(),p=>p.hole)]}
+// The front-nine identity and order are part of saved games and the original board.
+// A survey may arrive out of order. Always use its routing number, even in previews.
+const front = ['quarry', 'bog', 'kettle', 'hayfield', 'breakwater', 'keeper', 'home']
+const back = ['landing', 'ebb', 'cathedral', 'whale', 'bellows', 'blowdown', 'staircase', 'glass', 'lastlight']
+export const tideline = {
+  name: 'Tideline Links',
+  holes: [stormbreak.holes[0], narrows, ...front.map((id) => surveys.get(id).hole)],
+}
+export const tidelineBack = {
+  name: 'Tideline Back Nine',
+  holes: back.filter((id) => surveys.has(id)).map((id) => surveys.get(id).hole),
+}
+export const tidelineFull = {
+  name: 'Tideline 18',
+  holes: [...tideline.holes, ...tidelineBack.holes],
+}
+export function holeNumber(course, index) {
+  if (course.holes.length === 1 && Number.isInteger(course.practice)) return course.practice
+  const backIndex = back.indexOf(course.holes[index]?.layout)
+  return backIndex < 0 ? index + 1 : backIndex + 10
+}
 export const coastalNine = {
   name: 'Coastal Nine',
   holes: [
@@ -67,6 +87,13 @@ export const coastalNine = {
       ]),
   ]
 }
+// Server and client share the same leaderboard keys. Preview holes are practice only.
+export const rankedCourses = new Map([['tideline', tideline]])
+if (tidelineFull.holes.length === 18) {
+  rankedCourses.set('back', tidelineBack)
+  rankedCourses.set('full', tidelineFull)
+}
+rankedCourses.set('stock', coastalNine)
 export function blankHole(i) {
   return hole('Hole ' + i, 4,[0,-300],[[0,-100],[0,-200]],[],[],[])
 }
@@ -122,7 +149,9 @@ export function coastline(h) {
   }
 }
 export function lie(h,p,edge=coastline(h)) {
-  if(p.x>edge.shoreAt(p.z) || p.z<edge.landEnd(p.x) || h.water.some(a=>inside(p,a))) return 'Water'
+  const waterPoint=survey(h)?.waterPoint?.(p.x,p.z) ?? p
+  if(p.x>edge.shoreAt(p.z) || p.x < (edge.westAt?.(p.z) ?? -Infinity) ||
+    p.z<edge.landEnd(p.x) || h.water.some(a=>inside(waterPoint,a))) return 'Water'
   if (isCoastal(h)) {
     const {apronRadius,greenRadius}=cutsFor(h)
     const {x,z} = p
