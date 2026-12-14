@@ -2,7 +2,9 @@ import { createOnline } from './online.js'
 import { dailyHole } from './daily.js'
 import { addSharing, sharedWind } from './share.js'
 import { savedSolo, saveSolo } from './progress.js'
-import { rankings, postScore, dailyShot } from './rankings.js'
+import { broadcast } from './broadcast.js'
+import { rememberShot } from './highlights.js'
+import { rankings, postScore, dailyShot, topShots, holeStandings } from './rankings.js'
 import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
@@ -190,6 +192,7 @@ modal.oncancel = (e) => {
 }
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
+  tv.clear()
   stopFlyover()
   const ws = socket
   socket = null
@@ -218,6 +221,11 @@ function leave(message = '') {
   if (location.search) history.replaceState(null, '', location.pathname)
 }
 document.querySelector('header .arc').addEventListener('click', (event) => {
+  if (tv.reel) {
+    event.preventDefault()
+    $('endClip').click()
+    return
+  }
   if (!round && screen !== 'editor') return
   event.preventDefault()
   if (screen === 'editor') {
@@ -256,10 +264,38 @@ function playingSurface() {
   if (!frame) frame = requestAnimationFrame(animate)
   return true
 }
+const tv = broadcast(() => scene, (reel) => {
+  if (reel) {
+    tv.clear()
+    cancelAnimationFrame(frame)
+    frame = 0
+    switchScreen('lobby')
+    refreshLobby()
+    $('topShots').focus({ preventScroll: true })
+    return
+  }
+  tv.clear()
+  sync()
+})
+$('topShots').onclick = async () => {
+  $('topShots').disabled = true
+  $('message').textContent = 'Loading Top Shots…'
+  const clips = boardsEnabled ? await topShots().catch(() => []) : []
+  $('topShots').disabled = false
+  $('message').textContent = ''
+  if (screen === 'lobby' && !$('lobby').querySelector('dialog[open]') && playingSurface()) tv.play(clips)
+}
+function replayHighlight(shot) {
+  if (!shot?.highlight) return
+  const wind = windAt(round)
+  if (!ranked) rememberShot(course, round.hole, wind, shot)
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    tv.instant(course, round.hole, wind, shot)
+}
 const hole = () => course.holes[round.hole]
 const player = () => round.players[round.active]
 const canPreview = () =>
-  !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
+  !tv.active && !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
 const ownTurn = () => canPreview() && flyoverStart === null && (!socket || seat === round.active)
 function updateControls() {
   orientation.hidden = flight ? !flight.shot.putt : club !== 5
@@ -405,6 +441,7 @@ function showCard() {
   const daily = ranked?.id === 'daily'
   const done = round.stage === 'finished' || practice
   const { wrap, art } = scorecard(course, round)
+  if (boardsEnabled && (!done || practice || daily)) holeStandings(wrap, course, round, ranked)
   if (!done && socket && seat === 1) wrap.append(para('Player 1 advances the round.'))
   if (done && daily) {
     const info = para(ranked.result.name + '  ·  Daily rank #' + ranked.result.rank + '  ·  ' + ranked.date)
@@ -432,6 +469,7 @@ function showCard() {
                 send({ type: 'next' })
                 return
               }
+              if (ranked) ranked.holeStart = ranked.shots.length
               nextHole(course, round)
               if (ranked) round.wind = ranked.winds[round.hole]
               if (isSoloRound()) {
@@ -512,14 +550,14 @@ function sync() {
     )
     return
   }
-  if (!flight && !waitingForSettle && round.stage !== 'play') {
+  if (!tv.active && !flight && !waitingForSettle && round.stage !== 'play') {
     showCard()
     return
   }
   if (!['exit', 'help', 'dailyError'].includes(dialogKey)) closeDialog()
 }
 function skipSunset() {
-  if (flight?.sunset === undefined) return false
+  if (flight?.sunset == null) return false
   flight = null
   sync()
   return true
@@ -527,7 +565,13 @@ function skipSunset() {
 $('world').addEventListener('click', skipSunset)
 function animate(now) {
   frame = 0
-  if (screen !== 'game' || !round) return
+  if (screen !== 'game') return
+  if (tv.active) {
+    tv.draw(now)
+    if (screen === 'game') frame = requestAnimationFrame(animate)
+    return
+  }
+  if (!round) return
   if (swingState?.input) {
     if (now >= swingState.contact) strike(swingState.input, now)
   } else if (swingState) {
@@ -557,12 +601,21 @@ function animate(now) {
         hole().layout === 'lastlight' &&
         distance(ball, hole().pin) < 0.01 &&
         !matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (!socket && flight.sunset === undefined) {
+        replayHighlight(shot)
+        if (tv.active) {
+          if (sunset) flight.sunset = null
+          else flight = null
+          frame = requestAnimationFrame(animate)
+          return
+        }
+      }
       if (sunset) {
         flight.sunset ??= now
         flyover = (now - flight.sunset) / 5600
         mode = 'sunset'
       }
-      if (!sunset || flyover >= 1) {
+      if ((!sunset || flyover >= 1) && !waitingForSettle) {
         flight = null
         sync()
       }
@@ -706,7 +759,7 @@ function exitText() {
   if (ranked?.id === 'daily') return 'Resume from Daily Hole before midnight UTC.'
   if (ranked)
     return (
-      'This ranked round can’t be resumed. Finish all ' + course.holes.length + ' holes to post your score.'
+      'This ranked round can’t be resumed. Posted hole scores stay on the board. Finish all ' + course.holes.length + ' holes to post your total.'
     )
   if (course.practice) return 'You can restart this hole from Practice at any time.'
   if (isSoloRound() && !round.turn && savedSolo())
@@ -764,6 +817,15 @@ function confirmExit() {
 $('exitGame').onclick = confirmExit
 document.addEventListener('keydown', (e) => {
   if (screen !== 'game' || modal.open) return
+  if (tv.active) {
+    if (e.key === 'Escape' || ([' ', 'Enter'].includes(e.key) && !$('broadcast').contains(e.target))) {
+      e.preventDefault()
+      if (tv.reel && e.key === 'Escape') $('endClip').click()
+      else if (tv.reel && e.key === ' ') $('pauseClip').click()
+      else tv.next()
+    }
+    return
+  }
   if (['Escape', 'Enter', ' '].includes(e.key) && skipSunset()) {
     e.preventDefault()
     return
@@ -899,6 +961,9 @@ function connect(token = storedToken(), privateJoin = null) {
       return
     }
     if (!playingSurface()) return
+    tv.clear()
+    if (!m.shot && waitingForSettle && m.round.turn === round.turn && phase === 'ready')
+      replayHighlight(flight?.shot)
     round = m.round
     waitingForSettle = Boolean(m.shot)
     flight = m.shot ? { shot: m.shot, start: performance.now() - m.elapsed } : null
@@ -908,6 +973,7 @@ function connect(token = storedToken(), privateJoin = null) {
     clearTimeout(handshake)
     if (socket !== ws) return
     socket = null
+    tv.clear()
     flight = null
     waitingForSettle = false
     lock = true

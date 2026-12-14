@@ -111,3 +111,16 @@ test('Harbour Mouth holds five-yard putts at suggested pace and accepts an uphil
     assert.equal(lie(hole, shot.to), 'Green')
   }
 })
+
+test('a slightly stronger centre putt drops but a firm lip or excessive pace stays out', () => {
+  function hit(x, yards) {
+    const p = { x, z: -290 }
+    return Boolean(traceRoll(h, flat, p, p, forward, yards, null).sunk)
+  }
+  assert.ok(hit(0, 12.3))
+  assert.ok(!hit(0.08, 12.3))
+  assert.ok(!hit(0, 12.5))
+  assert.ok(hit(0.22, 10))
+  assert.ok(!hit(0.23, 10))
+  assert.ok(!hit(0.22, 10.3))
+})

@@ -67,11 +67,11 @@ export function shotEffects(world, height) {
       ripple.material.opacity = mist.material.opacity = Math.max(0, 1 - seconds / 0.64)
     }
     ball.visible = !splash.visible
-    rim.visible = !!shot && ball.visible && !(shot.reaction?.sunk && f * shot.duration > shot.reaction.at - 45)
+    rim.visible = !!shot && ball.visible && !((shot.reaction?.sunk || shot.highlight?.sunk) && f * shot.duration > (shot.reaction?.at ?? shot.duration) - 45)
     rim.scale.setScalar(0.082 * ball.scale.x * 1.24)
     rim.position.copy(ball.position)
     trail.visible =
-      !!shot?.air && f * shot.duration < (shot.water?.contact ?? shot.duration) * shot.air.fraction
+      !!shot?.air && f * shot.duration < (shot.water?.contact ?? shot.reaction?.roll ?? shot.duration) * shot.air.fraction
     if (!trail.visible) return
     const pos = ribbon.attributes.position
     prev.copy(ball.position)

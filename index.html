@@ -81,6 +81,10 @@
               <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M8 4h16v7q0 10-8 10T8 11ZM8 7H3q0 9 6 9m15-9h5q0 9-6 9M16 21v6m-7 1h14"/></svg>
               Leaderboard
             </button>
+            <button id="topShots">
+              <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M5 3v26l23-13Z"/></svg>
+              Top Shots
+            </button>
             <!-- local:builder --><button id="builder">
               <svg viewBox="0 0 32 32"><path d="m2 30 2-9 15-15 7 7-15 15zm19-26 3-3q2-1 6 4t-2 6zM5 26l2 1 2-1-4-4Z" fill-rule="evenodd"/></svg>
               Course builder
@@ -104,13 +108,14 @@
           </div>
           <div id="boardCourses" aria-label="Ranked courses"></div>
           <section class="board-paper">
+            <select id="boardHole" aria-label="Course or hole standings" hidden></select>
             <div id="boardInfo"></div>
             <div id="standings"></div>
           </section>
           <form id="rankEntry">
             <div id="claim">
               <label for="handle">Pick a nickname</label>
-              <p id="nicknameInfo">Your nickname and best score will appear on the public leaderboard.</p>
+              <p id="nicknameInfo">Your nickname, hole and round scores, and Top Shots replays are public.</p>
               <input id="handle" aria-describedby="nicknameInfo nicknameRules" placeholder="e.g. BirdieBee" minlength="3" maxlength="16" pattern="[A-Za-z0-9_]{3,16}" autocomplete="off" autocapitalize="off" spellcheck="false" required>
               <p id="nicknameRules">3–16 letters, numbers or underscores</p>
             </div>
@@ -131,15 +136,27 @@
           <p id="boardStatus" role="status"></p>
         </dialog>
         <dialog id="chooser" aria-labelledby="chooseTitle">
-          <div class="choose-heading"><h2 id="chooseTitle"></h2><button id="closeChoices" aria-label="Close menu">×</button></div>
+          <div class="choose-heading">
+            <h2 id="chooseTitle"></h2>
+            <select id="courseMode" aria-label="Play mode">
+              <option value="solo">Quick play</option>
+            </select>
+            <button id="closeChoices" aria-label="Close menu">×</button>
+          </div>
           <div id="practiceCourse">
             <button id="prevCourse" aria-label="Previous course">‹</button>
             <strong id="practiceName"></strong>
             <button id="nextCourse" aria-label="Next course">›</button>
           </div>
+          <div id="practiceRoutes" class="route-options" role="group" aria-label="Practice holes"></div>
           <div id="carousel" aria-label="Course carousel">
             <button id="previous" aria-label="Previous course">‹</button>
-            <button id="poster" aria-label="Select course"><span id="coursePosition"></span><strong id="courseTitle" aria-live="polite"></strong><span id="courseStats"></span><span class="confirm">Select course ▸</span></button>
+            <div id="poster" role="group" tabindex="-1" aria-labelledby="courseTitle" aria-describedby="courseStats">
+              <span id="coursePosition"></span>
+              <strong id="courseTitle" aria-live="polite"></strong>
+              <span id="courseStats"></span>
+              <div id="courseRoutes" class="route-options" role="group" aria-label="Select round"></div>
+            </div>
             <button id="next" aria-label="Next course">›</button>
             <div id="courseDots"></div>
           </div>
@@ -148,6 +165,19 @@
       </section>
       <section id="game" hidden>
         <canvas id="world" aria-label="Three-dimensional golf course"></canvas>
+        <div id="broadcast" hidden>
+          <div class="replay-actions">
+            <button id="pauseClip">Pause</button>
+            <button id="nextClip">Next</button>
+            <button id="endClip">Clubhouse</button>
+          </div>
+          <div class="replay-title">
+            <small id="clipSource"></small>
+            <strong id="clipResult"></strong>
+            <span id="clipDetail"></span>
+            <i id="clipProgress"></i>
+          </div>
+        </div>
         <div class="holehud">
           <small id="courseLabel"></small>
           <h2 id="holeLabel"></h2>

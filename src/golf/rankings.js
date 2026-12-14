@@ -1,6 +1,7 @@
 import './rankings.css'
 import { dailyHole } from './daily.js'
-import { rankedCourses } from './course.js'
+import { routeFor } from './highlights.js'
+import { rankedCourses, holeNumber } from './course.js'
 const $ = (id) => document.getElementById(id)
 const official = new Map([['daily', dailyHole().course], ...rankedCourses])
 const key = 'astralinks.player'
@@ -68,7 +69,7 @@ function render(board, course, intro) {
     const detail = document.createElement('p')
     detail.textContent = daily
       ? 'Same hole, same wind for everyone today.'
-      : 'Finish a ranked round to take the first spot.'
+      : course.holes.length === 1 ? 'Finish this hole in ranked play to take the first spot.' : 'Finish a ranked round to take the first spot.'
     empty.append(detail)
     $('standings').append(empty)
   }
@@ -97,16 +98,23 @@ export function rankings(menu, start, practice) {
     needsNickname,
     revision = 0
   const status = $('boardStatus')
+  const picker = $('boardHole')
+  picker.onchange = () => open(id, false, picker.value)
   function busy(flag) {
     for (const el of document.querySelectorAll(
       '#boardCourses button, #rankStart, #playerTools button, #useCode',
     ))
       el.disabled = flag
   }
-  async function open(courseId, direct = false) {
+  async function open(courseId, direct = false, selected = '') {
     intro = direct
     const version = ++revision
     id = official.has(courseId) ? courseId : 'tideline'
+    const route = official.get(id)
+    picker.hidden = intro || id === 'daily'
+    picker.replaceChildren(new Option('Full course standings', ''))
+    route.holes.forEach((h, i) => picker.add(new Option('Hole ' + holeNumber(route, i) + ' · ' + h.name, i)))
+    picker.value = selected
     dialog.dataset.course = id
     dialog.classList.toggle('rank-intro', intro)
     dialog.classList.remove('restoring')
@@ -123,11 +131,17 @@ export function rankings(menu, start, practice) {
     if (!dialog.open) dialog.showModal()
     busy(false)
     try {
-      const data = intro && !localStorage.getItem(key) ? { rows: [] } : await api(id)
+      const data = intro && !localStorage.getItem(key) ? { rows: [] } : await api(selected === '' ? id : id + '/hole?index=' + selected)
       if (version !== revision) return
       date = data.date
       needsNickname = !data.name
-      render(data, official.get(id), intro)
+      const hole = route.holes[selected]
+      if (hole && data.personal && !data.rows.some((row) => row.name === data.name)) data.rows.push(data.personal)
+      render(data, hole ? { holes: [hole] } : route, intro)
+      if (hole) {
+        $('boardInfo').textContent = 'Par ' + hole.par + '  /  Top 5  /  Best score per player'
+        $('rankStart').textContent = 'Play ranked round'
+      }
       $('rankEntry').hidden = false
       status.textContent = ''
       if (intro && data.name && dialog.open) await play(version)
@@ -260,4 +274,67 @@ export function postScore(wrap, game, round) {
     }
   }
   submit()
+}
+
+export const topShots = () => api('top-shots')
+
+export function holeStandings(wrap, course, round, ranked) {
+  const route = ranked || routeFor(course, round.hole)
+  if (!route) return
+  const index = ranked ? round.hole : route.index
+  const scores = round.players.map((p) => p.scores[round.hole])
+  const body = ranked && ranked.id !== 'daily'
+    ? { ticket: ranked.ticket, index, shots: ranked.shots.slice(ranked.holeStart ?? 0) }
+    : undefined
+  const path = route.id + '/hole' + (body ? '' : '?index=' + index)
+  const box = document.createElement('section')
+  box.className = 'hole-board'
+  wrap.append(box)
+  async function load() {
+    box.textContent = 'Loading hole standings…'
+    try {
+      const { rows, counts, name } = await api(path, body)
+      const heading = document.createElement('strong')
+      heading.textContent = 'Hole leaderboard  /  ' + counts.reduce((a, b) => a + b, 0) + ' ranked'
+      box.replaceChildren(heading)
+      function line(rank, player, score, highlight) {
+        const row = document.createElement('div')
+        if (highlight) row.className = 'current-score'
+        for (const value of [rank ? '#' + rank : '–', player, score]) {
+          const cell = document.createElement('span')
+          cell.textContent = value
+          row.append(cell)
+        }
+        box.append(row)
+      }
+      const leaders = rows.slice(0, 3).map((row) => ({ ...row }))
+      scores.forEach((score, i) => {
+        const mine = ranked && leaders.find((r) => r.name === name && r.score === score)
+        if (mine) mine.current = true
+        else {
+          const rank = 1 + counts.slice(0, score).reduce((a, b) => a + b, 0)
+          const label = ranked ? name + ' · This round' : scores.length > 1 ? 'Player ' + (i + 1) : 'You'
+          leaders.push({ rank: rows.length ? rank : null, name: label, score, current: true })
+        }
+      })
+      leaders.sort((a, b) => a.score - b.score)
+      let separated = false
+      for (const row of leaders) {
+        if (!separated && rows.length > 3 && row.current && row.score > rows[3].score) {
+          const gap = document.createElement('small')
+          gap.textContent = '•••'
+          box.append(gap)
+          separated = true
+        }
+        line(row.rank, row.name, row.score, row.current)
+      }
+      if (!ranked) box.append('Comparison only · Play ranked to post')
+    } catch {
+      const retry = document.createElement('button')
+      retry.textContent = 'Retry'
+      retry.onclick = load
+      box.replaceChildren('Hole standings unavailable. ', retry)
+    }
+  }
+  load()
 }

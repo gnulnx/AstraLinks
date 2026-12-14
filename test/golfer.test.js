@@ -120,6 +120,69 @@ test('a long birdie putt starts a step before the cup, pumping only after the dr
   assert.equal(hit(0, 2).shot.reaction, undefined)
 })
 
+test('a tap-in birdie leaves the putter at impact before stepping into the flex', () => {
+  const shot = { power: 0.05, reaction: { at: 190, roll: 190, sunk: true, kind: 'birdie' } }
+  assert.deepEqual(golfPose(5, 0, { shot, elapsed: 0 }), golfPose(5, 0, { elapsed: 0 }))
+  assert.ok(birdieMotion(shot, 625).pump > 0.98)
+})
+
+const celebrationDurations = { eagle: 2100, albatross: 2400, ace: 2800 }
+
+function celebrationPose(kind, time, club = 2, ground) {
+  const at = 1600
+  const shot = { power: 1, reaction: { at, roll: at, sunk: true, kind } }
+  const elapsed = at + time
+  const phase = strokePhase(elapsed, null, shot, elapsed, club)
+  return golfPose(club, phase, { shot, elapsed, ground })
+}
+
+test('eagle pumps twice, double eagle spreads the arms, and an ace jumps with both hands raised', () => {
+  const fist = (time) => {
+    const { shoulder, arms } = celebrationPose('eagle', time)
+    return arms[1].hand.y - shoulder.y
+  }
+  assert.ok(fist(535) > fist(810) + 0.5)
+  assert.ok(fist(1125) > fist(810) + 0.4)
+
+  const wings = celebrationPose('albatross', 830)
+  assert.ok(wings.arms[0].hand.distanceTo(wings.arms[1].hand) > 1.5)
+  assert.ok(wings.legs.every(({ toe }) => toe.y < 1e-10))
+
+  const jump = celebrationPose('ace', 770)
+  assert.ok(jump.arms.every(({ hand }) => hand.y > jump.shoulder.y + 0.3))
+  assert.ok(jump.legs.every(({ toe }) => toe.y > 0.25))
+  assert.ok(celebrationPose('ace', 1480).legs.every(({ toe }) => toe.y < 1e-10))
+})
+
+test('celebrations unwind after the drop and keep the lead hand on the club through sloping lies', () => {
+  for (const [club, spec] of clubsAtAddress.entries()) {
+    for (const [kind, duration] of Object.entries(celebrationDurations)) {
+      const before = celebrationPose(kind, -15, club)
+      assert.equal(before.release, 0)
+      const phase = strokePhase(0, null, { power: 1 }, 1585, club)
+      assert.deepEqual(before, golfPose(club, phase, { elapsed: 1585 }))
+
+      for (const ground of [(x, z) => -0.36 * x - 0.17 * z, (x, z) => 0.2 * x - 0.45 * z]) {
+        let previousHead
+        for (let time = 0; time <= duration; time += 16) {
+          const { arms, legs, grip, clubRotation } = celebrationPose(kind, time, club, ground)
+          const shaft = spec.shaft.clone().normalize().applyQuaternion(clubRotation)
+          const held = grip.clone().addScaledVector(shaft, -0.052)
+          assert.ok(held.distanceTo(arms[0].hand) < 1e-8)
+          const head = spec.head.clone().sub(spec.grip).applyQuaternion(clubRotation).add(grip)
+          if (previousHead) assert.ok(head.distanceTo(previousHead) < 0.35)
+          if (time >= 420) {
+            assert.ok(head.y > ground(head.x, head.z) + 0.12)
+            assert.ok(legs.every(({ hip, ankle }) => hip.distanceTo(ankle) < 0.902))
+            assert.ok(arms.every(({ socket, hand }) => socket.distanceTo(hand) < 0.704))
+          }
+          previousHead = head
+        }
+      }
+    }
+  }
+})
+
 test('a sloping lie seats the toes on the turf without lifting the clubhead off the ball', () => {
   const ground = (x, z) => -0.36 * x - 0.17 * z
   for (const [club, spec] of clubsAtAddress.entries()) {

@@ -142,6 +142,9 @@
   text-transform: none;
 }
 .score-sheet #modalActions {
+  position: sticky;
+  bottom: 0;
+  background: var(--pine);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -177,7 +180,7 @@
 .score-sheet #modalActions button:focus-visible {
   outline: 2px solid #fff5cf;
 }
-@media (max-height: 510px) {
+@media (max-height: 620px) {
   .score-sheet #modalHead {
     padding-block: 8px;
   }

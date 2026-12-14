@@ -325,6 +325,15 @@ body:has(#lobby:not([hidden])) .cab {
   text-transform: uppercase;
   margin: 0;
 }
+#courseMode {
+  margin: 0 clamp(5px, 2vw, 16px) 0 auto;
+  padding: 6px 3px;
+  border: 1px solid #f5d89999;
+  border-radius: 0;
+  color: var(--honey);
+  background: #082d31;
+  font: 700 clamp(14px, 4vw, 18px) var(--title);
+}
 #chooser :is(#closeChoices, #previous, #next, #prevCourse, #nextCourse) {
   border: 1px solid #f5d89999;
   background: #082d31;
@@ -364,6 +373,7 @@ body:has(#lobby:not([hidden])) .cab {
 #poster {
   aspect-ratio: 1.85;
   width: 100%;
+  cursor: pointer;
   touch-action: pan-y;
   user-select: none;
 }
@@ -397,17 +407,43 @@ body:has(#lobby:not([hidden])) .cab {
   text-transform: uppercase;
   margin-top: 7px;
 }
-.confirm {
-  margin-top: 16px;
-  background: var(--honey);
-  color: var(--night);
-  text-shadow: none;
-  padding: 10px 22px;
-  font: italic 800 22px var(--title);
-  text-transform: uppercase;
+.route-options {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  margin-top: clamp(10px, 2vh, 18px);
 }
-#poster:hover .confirm {
+#chooser .route-options button {
+  flex: 1;
+  background: #052d30ed;
+  color: var(--milk);
+  border: 1px solid #ffdb8eaa;
+  padding: 10px clamp(12px, 2vw, 28px);
+  font: italic 800 clamp(17px, 2vw, 23px)/1 var(--title);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+#chooser .route-options button:is([aria-current], [aria-pressed='true']) {
+  background: var(--honey);
+  border-color: var(--honey);
+  color: var(--night);
+}
+#chooser .route-options button:is(:hover, :focus-visible) {
   background: var(--milk);
+  color: var(--night);
+}
+#practiceRoutes {
+  width: fit-content;
+  margin: 0 auto 12px;
+  justify-content: center;
+}
+#practiceRoutes button {
+  padding-block: 7px;
+  font-size: 17px;
+}
+#poster:focus-visible {
+  outline: 2px solid var(--milk);
+  outline-offset: 3px;
 }
 #practiceCourse {
   justify-content: center;
@@ -653,6 +689,13 @@ body:has(#lobby:not([hidden])) .cab {
     max-height: 58svh;
     min-height: 230px;
   }
+  #courseRoutes:has(button + button) {
+    width: 100%;
+  }
+  #chooser #courseRoutes button {
+    padding-inline: 7px;
+    min-height: 42px;
+  }
   #courseTitle {
     font-size: clamp(31px, 7.5vw, 49px);
   }
@@ -667,9 +710,7 @@ body:has(#lobby:not([hidden])) .cab {
   #next {
     right: 0;
   }
-  #courseDots {
-    justify-content: flex-start;
-  }
+
   #courseDots button {
     font-size: 15px;
     max-width: 146px;
@@ -762,15 +803,19 @@ body:has(#lobby:not([hidden])) .cab {
   #courseStats {
     font-size: 11px;
   }
-  .confirm {
-    padding: 6px 10px;
+  #chooser .route-options button {
+    padding: 7px 12px;
     font-size: 16px;
-    margin-top: 6px;
   }
+  #courseRoutes { margin-top: 7px; }
   #carousel {
+    display: grid;
     gap: 6px;
     margin-top: 6px;
   }
+  #chooser :is(#previous, #next) { position: static; }
+  #chooser #courseRoutes button { min-height: 34px; }
+  #courseRoutes:has(button + button) { width: auto; }
   #choices {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -864,4 +909,14 @@ body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: 
   .title-side:has(.arcade-list button:nth-child(6)) .logotype { margin-bottom: 4svh; }
   .arcade-list:has(button:nth-child(6)) { width: max(34vw, 190px); }
   .arcade-list:has(button:nth-child(6)) button { height: clamp(26px, 8svh, 48px); }
+}
+
+/* Fit the two extra local actions alongside Top Shots. */
+.arcade-list:has(#builder) button { height: clamp(33px, 5.9svh, 76px); }
+@media (max-height: 590px) and (min-width: 530px) and (orientation: landscape) {
+  .arcade-list:has(#builder) button { height: clamp(24px, 6.85svh, 40px); }
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .title-side:has(#builder) { gap: 5svh; }
+  .arcade-list:has(#builder) button { height: clamp(33px, 5.6svh, 56px); }
 }

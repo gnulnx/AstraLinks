@@ -8,6 +8,7 @@ import express from 'express'
 import { once } from 'node:events'
 import { rankings } from '../server/rankings.js'
 import { dailyHole } from '../src/golf/daily.js'
+import { newRound, takeShot } from '../src/golf/round.js'
 import { sharedWind, scoreLink } from '../src/golf/share.js'
 
 test('UTC schedule rotates through nine holes with consistent wind and validates shared conditions', () => {
@@ -79,7 +80,13 @@ test('Daily Hole persists each turn, restores an imported player and allows only
   const input = { club: 5, aim: 0, power: 0.001, timing: 0 }
   const shot = (turn, override = input) =>
     api('daily/shot', { turn, ticket: first.ticket, input: override })
-  const second = await shot(0)
+  const approach = { aim: -0.08, club: 1, power: 0.71, timing: 0 }
+  const daily = dailyHole(now)
+  const expectedClip = takeShot(daily.course, { ...newRound(daily.course), wind: daily.wind }, approach)
+  assert.equal(expectedClip.highlight.label, 'Pin seeker')
+  const second = await shot(0, approach)
+  assert.equal(second.highlight, undefined)
+  assert.deepEqual(await api('top-shots'), [])
   assert.deepEqual(await shot(0, { ...input, power: 1 }), second)
   await api('daily/finish', { ticket: first.ticket, score: 1 }, 409)
   await api('daily/shot', { ticket: first.ticket, turn: 3, input }, 409)
@@ -97,6 +104,10 @@ test('Daily Hole persists each turn, restores an imported player and allows only
   const done = await api('daily/start', { date })
   assert.equal(done.result.score, 12)
   assert.equal((await api('daily')).rows.length, 1)
+  assert.deepEqual((await api('daily/hole?index=0')).personal, { name: 'Prior', score: 12, rank: 1 })
+  assert.deepEqual(await api('top-shots'), [
+    { id: 'tideline', index: 0, wind: daily.wind, shot: expectedClip, name: 'Prior' },
+  ])
   assert.deepEqual(await shot(11), done)
   now += 60000
   await api('daily/start', { date }, 409)
