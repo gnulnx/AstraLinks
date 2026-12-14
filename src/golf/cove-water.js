@@ -148,14 +148,27 @@ export function oceanMaterial(chart, clock, plan, sunOffset = { value: new T.Vec
 }
 export function addOcean(world, chart, clock, plan, sunOffset) {
   const water = oceanMaterial(chart, clock, plan, sunOffset)
-  const surface = new T.PlaneGeometry(500, 716, 280, 400)
-  surface.rotateX(-Math.PI / 2).translate(0, 0, -268)
-  const pos = surface.attributes.position
-  for (let i = 0; i < pos.count; i++) {
-    if (Math.abs(pos.getX(i)) > 249) pos.setX(i, pos.getX(i) * 8)
-    if (Math.abs(pos.getZ(i) + 268) > 357) pos.setZ(i, (pos.getZ(i) + 268) * 8 - 268)
+  // Sample waves cleanly (~5 yd grid for ~26 yd wavelengths) across 4 frustum-cullable Z-strips.
+  const strips = 4
+  const segX = 96
+  const segZPerStrip = 34
+  const stripDepth = 716 / strips
+  const zMin = -268 - 716 / 2
+  for (let s = 0; s < strips; s++) {
+    const centerZ = zMin + (s + 0.5) * stripDepth
+    const surface = new T.PlaneGeometry(500, stripDepth, segX, segZPerStrip)
+    surface.rotateX(-Math.PI / 2).translate(0, 0, centerZ)
+    const pos = surface.attributes.position
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(pos.getX(i)) > 249) pos.setX(i, pos.getX(i) * 8)
+      if (Math.abs(pos.getZ(i) + 268) > 357) pos.setZ(i, (pos.getZ(i) + 268) * 8 - 268)
+    }
+    surface.computeBoundingBox()
+    surface.boundingBox.min.y -= 6
+    surface.boundingBox.max.y += 6
+    surface.computeBoundingSphere()
+    world.add(new T.Mesh(surface, water))
   }
-  world.add(new T.Mesh(surface, water))
   return () => chart.texture.dispose()
 }
 

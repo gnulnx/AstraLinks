@@ -88,10 +88,16 @@ function lighthouse(group,x,y,z) {
 
 export function createScene(canvas) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'})
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.7))
+  let quality = { name: 'high', maxPixelRatio: 1.7, shadows: true, shadowMapSize: 2048 }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio))
   renderer.outputColorSpace=T.SRGBColorSpace
   renderer.toneMapping=T.ACESFilmicToneMapping
   renderer.toneMappingExposure=1.04
+  const gl = renderer.getContext()
+  const debugExt = gl?.getExtension?.('WEBGL_debug_renderer_info')
+  const glRenderer = debugExt
+    ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '')
+    : String(gl?.getParameter?.(gl.RENDERER) || '')
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.045,3200)
   scene.background=new T.Color('#b7d4da')
   scene.fog=new T.FogExp2('#b7d0cc',.0013)
@@ -107,7 +113,8 @@ export function createScene(canvas) {
   const sun=new T.DirectionalLight('#fff0d4',1.82); sun.position.set(-90,125,45)
   scene.add(ambient,sun)
   renderer.shadowMap.type=T.PCFShadowMap
-  sun.shadow.mapSize.set(2048,2048)
+  renderer.shadowMap.autoUpdate=false
+  sun.shadow.mapSize.set(quality.shadowMapSize,quality.shadowMapSize)
   Object.assign(sun.shadow.camera,{left:-128,right:128,bottom:-85,top:85,near:1,far:420})
   sun.shadow.bias=-.0002
   scene.add(sun.target)
@@ -144,8 +151,47 @@ export function createScene(canvas) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
+  let featureHole = false
+  let shadowDirty = true
+  let lastShadowUpdateAt = -Infinity
+  let lastShadowKey = ''
   const desired=V(0,0,0), look=V(0,0,0), focus=V(0,0,0)
   const coursePoint = V(0, 0, 0), courseDirection = V(0, 0, 0)
+  function markShadowDirty() {
+    shadowDirty = true
+  }
+  function refreshShadowMaterials() {
+    if (!world) return
+    const mats = new Set()
+    world.traverse((obj) => {
+      if (obj.receiveShadow && obj.material) mats.add(obj.material)
+    })
+    mats.forEach((m) => { m.needsUpdate = true })
+  }
+  function syncShadowConfig() {
+    const enabled = Boolean(featureHole && quality.shadows)
+    const toggled = renderer.shadowMap.enabled !== enabled || sun.castShadow !== enabled
+    renderer.shadowMap.enabled = sun.castShadow = enabled
+    if (enabled && (sun.shadow.mapSize.x !== quality.shadowMapSize || sun.shadow.mapSize.y !== quality.shadowMapSize)) {
+      sun.shadow.map?.dispose()
+      sun.shadow.map = null
+      sun.shadow.mapSize.set(quality.shadowMapSize, quality.shadowMapSize)
+      shadowDirty = true
+    }
+    if (toggled) {
+      refreshShadowMaterials()
+      shadowDirty = true
+    }
+  }
+  function applyQuality(next) {
+    if (!next) return
+    const prevRatio = quality.maxPixelRatio
+    quality = { ...quality, ...next }
+    if (prevRatio !== quality.maxPixelRatio) {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio))
+    }
+    syncShadowConfig()
+  }
   function clearWorld() {
     if(!world)return
     cove?.dispose()
@@ -154,6 +200,7 @@ export function createScene(canvas) {
     cove=null
     const geometries=new Set(), materials=new Set()
     world.traverse(obj=>{
+      if(obj.isInstancedMesh)obj.dispose()
       if(obj.geometry)geometries.add(obj.geometry)
       if(obj.material && !treeMaterials.includes(obj.material) && obj.material!==shadowMat)materials.add(obj.material)
     })
@@ -164,6 +211,8 @@ export function createScene(canvas) {
   function setHole(hole, puttingLab = false) {
     clearWorld(); world=new T.Group();scene.add(world);snap=true
     previousMode=undefined;addressView=0
+    lastShadowKey=''
+    shadowDirty=true
     const terrain = createTerrain(hole)
     height = terrain.height
     tee = hole.tee
@@ -172,7 +221,8 @@ export function createScene(canvas) {
     bay = isNarrows(hole)
     renderShot = shotEffects(world, height)
     const feature=isCoastal(hole)
-    renderer.shadowMap.enabled=sun.castShadow=feature
+    featureHole = feature
+    syncShadowConfig()
     const center=pass?hole.pin.z*.5:bay?-190:feature?-90:0
     sun.target.position.set(0,0,center)
     const extent=pass?Math.max(170,90-center):bay?238:128
@@ -478,7 +528,7 @@ export function createScene(canvas) {
     else if (!cove && mode === 'flyover') flyoverCamera(flyover)
     else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin)
     if (cove) {
-      golferShadow.visible=false
+      golferShadow.visible = !renderer.shadowMap.enabled && golfer.body.visible
       ballShadow.visible=h>0 && y<16
       ballShadow.scale.setScalar(1+Math.min(y,6)*.28)
     }
@@ -598,10 +648,41 @@ export function createScene(canvas) {
     }
     verts.needsUpdate=true;flag.geometry.computeVertexNormals()
     if(!cove)ocean.uniforms.t.value=time
+    if (renderer.shadowMap.enabled) {
+      const shadowKey = [
+        golfer.body.visible ? 1 : 0,
+        Math.round(origin.x * 4),
+        Math.round(origin.z * 4),
+        playingClub,
+      ].join(':')
+      const dynamicShadow = Boolean(swingState || (flight && golfer.body.visible))
+      const shadowThrottleMs = quality.name === 'high' ? 48 : 250
+      const nowMs = time * 1000
+      if (
+        shadowDirty ||
+        shadowKey !== lastShadowKey ||
+        (dynamicShadow && nowMs - lastShadowUpdateAt >= shadowThrottleMs)
+      ) {
+        renderer.shadowMap.needsUpdate = true
+        shadowDirty = false
+        lastShadowKey = shadowKey
+        lastShadowUpdateAt = nowMs
+      }
+    }
     renderer.render(scene,camera)
     previousMode=mode
   }
-  return {setHole,render,elevationAt:(p)=>height(p.x,p.z),dispose(){
+  function getRenderInfo() {
+    return {
+      renderer: glRenderer,
+      triangles: renderer.info.render.triangles,
+      drawCalls: renderer.info.render.calls,
+      pixelRatio: renderer.getPixelRatio(),
+      drawingBuffer: [canvas.width, canvas.height],
+      shadowsEnabled: renderer.shadowMap.enabled,
+    }
+  }
+  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,elevationAt:(p)=>height(p.x,p.z),dispose(){
     disposed=true;sun.shadow.dispose();clearWorld();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()
     scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});ballMap.dispose();renderer.dispose()

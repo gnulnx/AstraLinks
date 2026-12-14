@@ -17,7 +17,7 @@ function skyline(world, bay, inland, sunset) {
   clouds.wrapS = T.MirroredRepeatWrapping
   const sky = addMesh(
     world,
-    new T.SphereGeometry(2550, 96, 48),
+    new T.SphereGeometry(2550, 48, 24),
     new T.MeshBasicMaterial({
       map: clouds,
       side: T.BackSide,
@@ -54,8 +54,9 @@ function skyline(world, bay, inland, sunset) {
     const p = [],
       idx = [],
       radius = (bay ? 760 : 420) + layer * 175
-    for (let i = 0; i <= 1200; i++) {
-      const a = (i * TAU) / 1200
+    const steps = 360
+    for (let i = 0; i <= steps; i++) {
+      const a = (i * TAU) / steps
       const x = Math.sin(a) * radius,
         z = -Math.cos(a) * radius
       const y =

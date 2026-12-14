@@ -11,13 +11,16 @@ import { puttYards, traceRoll } from '../src/golf/roll.js'
 function meshHeight(terrain) {
   const world = new Group()
   buildLand(world, practiceGreen, terrain, null, { value: 0 }, true)
-  const { index, attributes } = world.children.find(m => m.geometry.hasAttribute('cut')).geometry
-  const vertex = i => new Vector3().fromBufferAttribute(attributes.position, index.getX(i))
   const { pin } = practiceGreen
   const faces = []
-  for (let i = 0; i < index.count; i += 3) {
-    const a = vertex(i)
-    if (Math.hypot(a.x - pin.x, a.z - pin.z) < 16) faces.push(new Triangle(a, vertex(i + 1), vertex(i + 2)))
+  for (const mesh of world.children.filter((m) => m.geometry?.hasAttribute('cut'))) {
+    const { index, attributes } = mesh.geometry
+    const vertex = (i) => new Vector3().fromBufferAttribute(attributes.position, index.getX(i))
+    for (let i = 0; i < index.count; i += 3) {
+      const a = vertex(i)
+      if (Math.hypot(a.x - pin.x, a.z - pin.z) < 16)
+        faces.push(new Triangle(a, vertex(i + 1), vertex(i + 2)))
+    }
   }
   const ray = new Ray(new Vector3(), new Vector3(0, -1, 0)), hit = new Vector3()
   return (x, z) => {

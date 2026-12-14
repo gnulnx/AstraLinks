@@ -9,10 +9,12 @@ export function landmarks(world, terrain) {
     iron = paint('#233338'),
     stone = paint('#948473')
   const cube = new T.BoxGeometry()
+  const batchedBoxes = []
   function box(parent, m, x, y, z, w, h, d) {
     const mesh = addMesh(parent, cube, m, x, y, z)
     mesh.scale.set(w, h, d)
     mesh.castShadow = true
+    batchedBoxes.push(mesh)
     return mesh
   }
   function site(x, n) {
@@ -47,7 +49,7 @@ export function landmarks(world, terrain) {
   }
   // Clusters of autumn birch, with broken white bark and gold leaf crowns.
   function birches(groups) {
-    const leaves = new T.IcosahedronGeometry(1, 2)
+    const leaves = new T.IcosahedronGeometry(1, 1)
     const vertices = leaves.attributes.position
     for (let i = 0; i < vertices.count; i++) {
       const v = new T.Vector3().fromBufferAttribute(vertices, i)
@@ -371,5 +373,29 @@ export function landmarks(world, terrain) {
       [62, 50],
       [-81, 67],
     ])
+  }
+  // Collapse static landmark boxes by material into instanced draws.
+  if (batchedBoxes.length) {
+    world.updateMatrixWorld(true)
+    const byMaterial = new Map()
+    for (const mesh of batchedBoxes) {
+      let list = byMaterial.get(mesh.material)
+      if (!list) {
+        list = []
+        byMaterial.set(mesh.material, list)
+      }
+      list.push(mesh)
+    }
+    for (const [material, list] of byMaterial) {
+      const instanced = new T.InstancedMesh(cube, material, list.length)
+      instanced.castShadow = true
+      for (let i = 0; i < list.length; i++) {
+        instanced.setMatrixAt(i, list[i].matrixWorld)
+        list[i].parent?.remove(list[i])
+      }
+      instanced.instanceMatrix.needsUpdate = true
+      instanced.computeBoundingSphere()
+      world.add(instanced)
+    }
   }
 }

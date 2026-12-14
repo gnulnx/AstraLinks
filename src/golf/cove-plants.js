@@ -15,34 +15,44 @@ const visibility = `
     if (distance(p,cameraPosition+along*ray)<1.18) discard;
   }
 `
+function getChunk(buckets, z, bandSize, hasBend = false) {
+  const key = Math.floor(z / bandSize)
+  let bucket = buckets.get(key)
+  if (!bucket) {
+    bucket = hasBend ? { pos: [], colors: [], faces: [], bend: [] } : { pos: [], colors: [], faces: [] }
+    buckets.set(key, bucket)
+  }
+  return bucket
+}
+
 export function spruceGrove(world, terrain, hole, uniforms) {
-  const r = random(1048),
-    pos = [],
-    colors = [],
-    faces = []
-  function point(x, y, z, shade) {
-    pos.push(x, y, z)
-    colors.push(0.023 + shade * 0.22, 0.12 + shade * 0.385, 0.135 + shade * 0.154)
+  const r = random(1048)
+  const buckets = new Map()
+  function point(b, x, y, z, shade) {
+    b.pos.push(x, y, z)
+    b.colors.push(0.023 + shade * 0.22, 0.12 + shade * 0.385, 0.135 + shade * 0.154)
   }
   function spruce(x, y, z, h) {
+    const bucket = getChunk(buckets, z, 70)
     const spread = h * (0.12 + r() * 0.13),
       slant = (r() - 0.6) * 0.12 * h
     const shade = r() * 0.21
-    const base = pos.length / 3
+    const base = bucket.pos.length / 3
     for (let j = 0; j < 3; j++) {
       const a = (j * TAU) / 3
-      point(x + Math.cos(a) * h * 0.018, y - 0.5, z + Math.sin(a) * h * 0.018, 0.03)
+      point(bucket, x + Math.cos(a) * h * 0.018, y - 0.5, z + Math.sin(a) * h * 0.018, 0.03)
     }
-    point(x + slant * 0.82, y + h * 0.82, z, 0.08)
-    faces.push(base, base + 1, base + 3, base + 1, base + 2, base + 3, base + 2, base, base + 3)
-    for (let j = 0; j < 10; j++) {
-      const t = j / 10,
+    point(bucket, x + slant * 0.82, y + h * 0.82, z, 0.08)
+    bucket.faces.push(base, base + 1, base + 3, base + 1, base + 2, base + 3, base + 2, base, base + 3)
+    const whorls = 8
+    for (let j = 0; j < whorls; j++) {
+      const t = j / whorls,
         level = 0.11 + t * 0.77,
-        top = j === 9 ? 1 : level + 0.135 + r() * 0.13
+        top = j === whorls - 1 ? 1 : level + 0.155 + r() * 0.13
       const radius = spread * (1 - t) ** 0.79 * (0.75 + r() * 0.45)
-      const b = pos.length / 3
-      point(x + top * slant, y + h * top, z, shade + 0.12)
-      const n = 9,
+      const b = bucket.pos.length / 3
+      point(bucket, x + top * slant, y + h * top, z, shade + 0.12)
+      const n = 7,
         spin = r() * TAU
       for (let i = 0; i < n; i++) {
         const a = spin + (i * TAU) / n,
@@ -51,15 +61,16 @@ export function spruceGrove(world, terrain, hole, uniforms) {
         const c = Math.cos(a),
           s = Math.sin(a)
         const light = shade + Math.max(0, c - 0.46 * s) * (0.12 + 0.42 * r()) * (0.4 + 0.6 * t)
-        point(x + level * slant + c * len, py, z + s * len, light)
+        point(bucket, x + level * slant + c * len, py, z + s * len, light)
         point(
+          bucket,
           x + level * slant + Math.cos(a + 0.35) * len * 0.62,
           py + h * 0.035,
           z + Math.sin(a + 0.35) * len * 0.62,
           shade + 0.07,
         )
         const k = b + 1 + i * 2
-        faces.push(b, k, k + 1, b, k + 1, b + 1 + ((i + 1) % n) * 2)
+        bucket.faces.push(b, k, k + 1, b, k + 1, b + 1 + ((i + 1) % n) * 2)
       }
     }
   }
@@ -144,20 +155,17 @@ export function spruceGrove(world, terrain, hole, uniforms) {
     ])
       tree(x, z, h)
   }
-  const trees = addMesh(
-    world,
-    geometry(pos, faces, colors),
-    new T.ShaderMaterial({
-      side: T.DoubleSide,
-      vertexColors: true,
-      uniforms,
-      vertexShader: `
+  const treeMat = new T.ShaderMaterial({
+    side: T.DoubleSide,
+    vertexColors: true,
+    uniforms,
+    vertexShader: `
       varying vec3 tint,p;
       void main(){tint=color;p=position;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`,
-      fragmentShader:
-        grain +
-        visibility +
-        `
+    fragmentShader:
+      grain +
+      visibility +
+      `
       varying vec3 tint;
       void main(){
         clearBallView();
@@ -165,23 +173,25 @@ export function spruceGrove(world, terrain, hole, uniforms) {
         vec3 col=tint*(.71+.56*max(0.,dot(normalize(vec3(1.,.36,-.5)),n)));
         gl_FragColor=vec4(haze(col,distance(p,cameraPosition)),1.);
       }`,
-    }),
-  )
-  trees.castShadow = true
+  })
+  for (const bucket of buckets.values()) {
+    if (!bucket.faces.length) continue
+    const trees = addMesh(world, geometry(bucket.pos, bucket.faces, bucket.colors), treeMat)
+    trees.castShadow = true
+  }
 }
 
 export function fescue(world, terrain, hole, uniforms) {
   const { greenRadius, apronRadius } = terrain
   const bay = isNarrows(hole)
-  const pos = [],
-    colors = [],
-    bend = [],
-    faces = [],
-    r = random(23)
-  function tuft(x, z, size, count) {
+  const buckets = new Map()
+  const r = random(23)
+  function tuft(x, z, size, count, detailed = false) {
     const y = terrain.height(x, z) - 0.075,
       ochre = r()
     if (terrain.landEdge(x, z) <= 0 || y < 0.29) return
+    const bucket = getChunk(buckets, z, 55, true)
+    const { pos, colors, bend, faces } = bucket
     for (let j = 0; j < count; j++) {
       const a = r() * TAU,
         dx = Math.cos(a),
@@ -192,7 +202,7 @@ export function fescue(world, terrain, hole, uniforms) {
         rootZ = z + dz * r() * 0.33
       const weight = 0.59 + r() * 0.41,
         tone = r() * 0.24
-      const seed = j % 5 === 0
+      const seed = detailed && j % 5 === 0
       const phase = r() * 0.4
       function pair(t, width, c) {
         const u = lean * t * t,
@@ -207,22 +217,28 @@ export function fescue(world, terrain, hole, uniforms) {
         const b = pos.length / 3 - 4
         faces.push(b, b + 2, b + 1, b + 2, b + 3, b + 1)
       }
-      pair(0, 0.017, weight * 0.33)
-      pair(0.56, 0.011, weight * 0.81)
-      pair(1, 0.001, weight * 1.25)
-      if (seed) {
-        pair(1.12, 0.021, 1.46)
-        pair(1.25, 0.002, 1.25)
+      if (detailed) {
+        pair(0, 0.018, weight * 0.33)
+        pair(0.56, 0.012, weight * 0.81)
+        pair(1, 0.001, weight * 1.25)
+        if (seed) {
+          pair(1.12, 0.021, 1.46)
+          pair(1.25, 0.002, 1.25)
+        }
+      } else {
+        // Single tapered blade (1 quad = 2 tris) keeps full wind sway across mid/far rough.
+        pair(0, 0.022, weight * 0.38)
+        pair(1, 0.002, weight * 1.22)
       }
     }
   }
-  for (let i = 0; i < 720; i++) {
+  for (let i = 0; i < 520; i++) {
     const z = -17 + 23 * r(),
       side = r() > 0.5 ? 1 : -1
     const x = side * (5.78 + r() * 5.6 + 0.44 * Math.sin(z * 0.74) - 0.28 * Math.max(0, -z - 5))
-    if (terrain.landEdge(x, z) > 0.35) tuft(x, z, 0.43 + 0.82 * r(), 12)
+    if (terrain.landEdge(x, z) > 0.35) tuft(x, z, 0.43 + 0.82 * r(), 10, true)
   }
-  for (let i = 0; i < 6100; i++) {
+  for (let i = 0; i < 3600; i++) {
     const z = terrain.plan ? 12 - r() * (terrain.plan.pin[1] + 41) : bay ? 23 - r() * 421 : -193 + r() * 220,
       x = terrain.plan
         ? terrain.plan.at(-z).x + 130 * (r() - 0.5)
@@ -234,18 +250,13 @@ export function fescue(world, terrain, hole, uniforms) {
       hole.bunkers.some((b) => sandRadius(x, z, b) < 1.12)
     )
       continue
-    tuft(x, z, 0.32 + r() * 0.65, 5)
+    tuft(x, z, 0.34 + r() * 0.65, 5, false)
   }
-  const g = geometry(pos, faces, colors)
-  g.setAttribute('bend', new T.Float32BufferAttribute(bend, 2))
-  addMesh(
-    world,
-    g,
-    new T.ShaderMaterial({
-      side: T.DoubleSide,
-      vertexColors: true,
-      uniforms,
-      vertexShader: `
+  const grassMat = new T.ShaderMaterial({
+    side: T.DoubleSide,
+    vertexColors: true,
+    uniforms,
+    vertexShader: `
       uniform vec2 breeze;
       uniform float t;
       attribute vec2 bend;
@@ -259,24 +270,34 @@ export function fescue(world, terrain, hole, uniforms) {
         tint=color;
         gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
       }`,
-      fragmentShader:
-        visibility + `varying vec3 tint;void main(){clearBallView();gl_FragColor=vec4(tint,1.);}`,
-    }),
-  )
+    fragmentShader:
+      visibility + `varying vec3 tint;void main(){clearBallView();gl_FragColor=vec4(tint,1.);}`,
+  })
+  for (const bucket of buckets.values()) {
+    if (!bucket.faces.length) continue
+    const g = geometry(bucket.pos, bucket.faces, bucket.colors)
+    g.setAttribute('bend', new T.Float32BufferAttribute(bucket.bend, 2))
+    g.computeBoundingBox()
+    g.boundingBox.expandByScalar(1.5)
+    g.computeBoundingSphere()
+    addMesh(world, g, grassMat)
+  }
 }
 
 // Salt-pruned rose thickets grow in pockets along the rim. Batch foliage
 // and flowers together, with brighter tips on the ocean-facing side.
 export function beachRoses(world, terrain, uniforms, hole) {
   const { greenRadius, apronRadius } = terrain
-  const pos = [],
-    faces = [],
-    colors = [],
-    r = random(327)
-  const leaf = new T.IcosahedronGeometry(1, 0)
-  const corners = leaf.attributes.position
-  function crown(x, y, z, w, h, petal) {
+  const buckets = new Map()
+  const r = random(327)
+  const leaf = new T.OctahedronGeometry(1, 0)
+  const bloom = new T.TetrahedronGeometry(1, 0)
+  const leafCorners = leaf.attributes.position
+  const bloomCorners = bloom.attributes.position
+  function crown(bucket, x, y, z, w, h, petal) {
+    const corners = petal ? bloomCorners : leafCorners
     const lightness = r() * 0.22
+    const { pos, faces, colors } = bucket
     for (let j = 0; j < corners.count; j += 3) {
       const i = pos.length / 3
       const sun = 0.38 * corners.getY(j) + 0.23 * corners.getX(j) + 0.27 + lightness
@@ -294,6 +315,7 @@ export function beachRoses(world, terrain, uniforms, hole) {
   function shrub(x, z, w) {
     if (terrain.landEdge(x, z) < 0.26) return
     const y = terrain.height(x, z)
+    const bucket = getChunk(buckets, z, 70)
     for (let j = 0; j < 10; j++) {
       const a = r() * TAU,
         radius = Math.sqrt(r())
@@ -301,8 +323,8 @@ export function beachRoses(world, terrain, uniforms, hole) {
         pz = z + Math.sin(a) * radius * w
       const py = y + (0.32 - 0.21 * radius) * w,
         size = w * (0.17 + r() * 0.28)
-      crown(px, py, pz, size, size * 0.84, false)
-      if (r() < 0.47) crown(px, py + size * 0.69, pz + 0.24 * size, 0.081 * w, 0.064 * w, true)
+      crown(bucket, px, py, pz, size, size * 0.84, false)
+      if (r() < 0.47) crown(bucket, px, py + size * 0.69, pz + 0.24 * size, 0.095 * w, 0.075 * w, true)
     }
   }
   for (const s of [-1, 1]) {
@@ -347,19 +369,17 @@ export function beachRoses(world, terrain, uniforms, hole) {
     }
   }
   leaf.dispose()
-  const bushes = addMesh(
-    world,
-    geometry(pos, faces, colors),
-    new T.ShaderMaterial({
-      vertexColors: true,
-      uniforms,
-      vertexShader: `
+  bloom.dispose()
+  const roseMat = new T.ShaderMaterial({
+    vertexColors: true,
+    uniforms,
+    vertexShader: `
       varying vec3 tint,p;
       void main(){tint=color;p=position;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}`,
-      fragmentShader:
-        grain +
-        visibility +
-        `
+    fragmentShader:
+      grain +
+      visibility +
+      `
       varying vec3 tint;
       void main(){
         clearBallView();
@@ -369,7 +389,10 @@ export function beachRoses(world, terrain, uniforms, hole) {
         vec3 col=tint*(.65+.6*leaf+.45*sun)+vec3(.18,.12,.01)*sun*leaf;
         gl_FragColor=vec4(haze(col,distance(cameraPosition,p)),1.);
       }`,
-    }),
-  )
-  bushes.castShadow = true
+  })
+  for (const bucket of buckets.values()) {
+    if (!bucket.faces.length) continue
+    const bushes = addMesh(world, geometry(bucket.pos, bucket.faces, bucket.colors), roseMat)
+    bushes.castShadow = true
+  }
 }
