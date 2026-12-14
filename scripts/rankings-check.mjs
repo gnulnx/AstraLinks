@@ -12,8 +12,11 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-swiftshader'],
 })
 try {
-  const page = await browser.newPage({ viewport: { width: 1366, height: 768 } })
-  page.setDefaultTimeout(20000)
+  const page = await browser.newPage({
+    viewport: { width: 1366, height: 768 },
+    deviceScaleFactor: process.env.CI ? 0.5 : 1,
+  })
+  page.setDefaultTimeout(process.env.CI ? 60000 : 20000)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   const snap = async (name) => {
@@ -22,8 +25,18 @@ try {
   }
   await page.goto(url, { waitUntil: 'networkidle' })
   await snap('rank-home')
+  const starts = []
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname
+    if (path.startsWith('/api/rankings/') && path.endsWith('/start')) starts.push(path)
+  })
   await page.click('#playRanked')
+  await page.locator('#carousel').waitFor()
+  assert.equal(await page.inputValue('#courseMode'), 'playRanked')
+  assert.ok(await page.locator('#board').isHidden())
+  await page.click('#courseRoutes button[value=tideline]')
   await page.waitForSelector('#handle')
+  assert.deepEqual(starts, [])
   assert.equal(await page.textContent('#boardTitle'), 'Tideline Links')
   assert.equal(await page.locator('#boardCourses').isVisible(), false)
   await page.click('#recover')
@@ -57,11 +70,36 @@ try {
   await page.click('#rankings')
   await page.getByText(/Captain_9/).waitFor()
   await page.click('#boardClose')
+  // A saved identity must only skip nickname entry, never the course choice.
+  assert.deepEqual(starts, ['/api/rankings/stock/start'])
+  starts.length = 0
   await page.click('#playRanked')
-  await page.getByText('RANKED ROUND', { exact: true }).waitFor()
-  assert.equal(await page.textContent('#courseLabel'), 'TIDELINE LINKS  /  MAINE')
-  await page.click('#exitGame')
-  await page.locator('#modalActions button').last().click()
+  await page.click('#closeChoices')
+  assert.deepEqual(starts, [])
+  for (const [id, section] of [
+    ['tideline', '01 / 09'],
+    ['back', '10 / BACK 9'],
+    ['full', '01 / 18'],
+    ['stock', '01 / 09'],
+  ]) {
+    await page.click('#playRanked')
+    await page.locator('#carousel').waitFor()
+    if (id === 'stock') await page.click('#courseDots [aria-label="Coastal Nine"]')
+    assert.equal(await page.inputValue('#courseMode'), 'playRanked')
+    assert.ok(await page.locator('#board').isHidden())
+    assert.deepEqual(starts, [])
+    await page.click('#courseRoutes button[value=' + id + ']')
+    await page.getByText('RANKED ROUND', { exact: true }).waitFor()
+    assert.deepEqual(starts, ['/api/rankings/' + id + '/start'])
+    assert.equal((await page.textContent('#holeStats')).split('  ·  ')[0], 'HOLE ' + section)
+    assert.equal(
+      await page.textContent('#courseLabel'),
+      id === 'stock' ? 'COASTAL NINE' : 'TIDELINE LINKS  /  MAINE',
+    )
+    await page.click('#exitGame')
+    await page.locator('#modalActions button').last().click()
+    starts.length = 0
+  }
   await page.click('#solo')
   await page.waitForSelector('#game')
   assert.equal(await page.textContent('#ownership'), 'SOLO ROUND')
