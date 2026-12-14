@@ -103,7 +103,11 @@ export function traceRoll(hole, terrain, origin, from, direction, reach, air, sp
     const gap = distance(next, hole.pin)
     if (!closest || gap < closest.gap) closest = { gap, seconds: tick * dt }
     // A firm ball must catch more of the cup. Very fast rolls skip over it.
-    if (gap < 0.215 - 0.031 * speed * speed && speed < 1.9)
+    // Putts get a little more lip at ordinary pace. Above the old speed
+    // limit only a progressively narrower line through the centre drops.
+    const radius = (air ? 0.215 : 0.225) - 0.031 * speed * speed
+    const limit = air ? 1.9 : 1.9 + 0.11 * Math.max(0, 1 - gap / 0.095)
+    if (gap < radius && speed < limit)
       return finish({ ...hole.pin }, tick, { sunk: true })
     material = lie(hole, next, terrain.edge)
     if (material === 'Water') return finish(next, tick, { penalty: true, rim: p })

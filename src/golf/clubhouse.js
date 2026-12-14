@@ -77,33 +77,53 @@ function routeCard(course) {
   card.showModal()
   card.scrollTop = 0
 }
-// Add future courses here. A course without scenic hole art uses its yardage maps.
-const catalog = [
-  {
-    id: 'tideline',
-    course: tideline,
-    art: '/art/stormbreak-cove.webp',
-    preview: holeArt,
-  },
-  { id: 'stock', course: coastalNine, art: '/art/tideline-links.webp' },
-]
+// A course owns one poster. Its playable routes keep their original IDs
+// for rankings, saved rounds, challenges and direct links.
+const links = {
+  name: tideline.name,
+  art: '/art/stormbreak-cove.webp',
+  routes: [{ id: 'tideline', label: 'Front 9', course: tideline, preview: holeArt }],
+}
 if (tidelineBack.holes.length)
-  catalog.push({
+  links.routes.push({
     id: 'back',
+    label: 'Back 9',
     course: tidelineBack,
     practiceOnly: !rankedCourses.has('back'),
     art: holeArt(tidelineBack.holes.find((h) => h.layout === 'bellows') ?? tidelineBack.holes[0]),
     preview: holeArt,
   })
 if (rankedCourses.has('full'))
-  catalog.push({
+  links.routes.push({
     id: 'full',
+    label: 'All 18',
     course: tidelineFull,
     art: holeArt(tidelineFull.holes.at(-1)),
     preview: holeArt,
+    combined: true,
   })
+function courseCard(source) {
+  const { id, course } = source
+  const card = { name: course.name, art: '/art/tideline-links.webp', routes: [source] }
+  if (course.holes.length === 18) {
+    // Both nine-hole views keep a reference to the whole course for editing.
+    const nine = (start) => ({ ...course, firstHole: start + 1, holes: course.holes.slice(start, start + 9) })
+    card.routes = [
+      { id: id + '/front', label: 'Front 9', course: nine(0), source },
+      { id: id + '/back', label: 'Back 9', course: nine(9), source },
+      { id, label: 'All 18', course, combined: true },
+    ]
+  }
+  return card
+}
+const catalog = [links, courseCard({ id: 'stock', course: coastalNine })]
+
 export function clubhouse(library, onSelect) {
   const chooser = $('chooser')
+  const mode = $('courseMode')
+  const ranked = new Option('Play ranked', 'playRanked')
+  if (!$('rankings').hidden) mode.add(ranked)
+  if ($('lan')) mode.add(new Option('Play a friend', 'lan'))
   const actions = Array.from(document.querySelectorAll('.arcade-list button'))
   let entries,
     selected,
@@ -111,19 +131,26 @@ export function clubhouse(library, onSelect) {
     index,
     practice,
     active = 0
-  const current = () => entries[selected]
+  const current = () => selected.source ?? selected
+  const selectedIndex = () => entries.findIndex((entry) => entry.routes.includes(selected))
+  const preferred = (routes) => (routes.includes(selected) ? selected : routes[0])
   function restore() {
-    const { course, art, preview } = current(),
+    const { course, art, preview, label } = selected,
+      entry = entries[selectedIndex()],
       h = course.holes[holeIndex]
     const practiceNumber = h && holeNumber(course, holeIndex)
-    $('selectionMode').textContent = h ? 'Practice   /   Hole ' + number(practiceNumber) : 'Selected course'
-    $('selectionName').textContent = h ? h.name : course.name
+    $('selectionMode').textContent = h
+      ? 'Practice   /   Hole ' + number(practiceNumber)
+      : label
+        ? 'Selected course   /   ' + label
+        : 'Selected course'
+    $('selectionName').textContent = h ? h.name : entry.name
     $('details').textContent = h
       ? 'Par ' + h.par + '   •   ' + yards(h) + ' yd   •   ' + course.name
       : stats(course)
-    $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : art) + '")'
+    $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : (art ?? entry.art)) + '")'
     $('routing').hidden = !preview
-    $('playRanked').hidden = $('rankings').hidden || Boolean(h) || !rankedCourses.has(current().id)
+    $('playRanked').hidden = $('rankings').hidden || Boolean(h) || !rankedCourses.has(selected.id)
     if (actions[active].hidden) highlight(0)
     $('soloLabel').textContent = h
       ? h.layout === 'stormbreak'
@@ -133,51 +160,56 @@ export function clubhouse(library, onSelect) {
     onSelect(h ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
   }
   function load(id, layout) {
-    entries = [
-      ...catalog,
-      ...library().map(({ id, course }) => ({ id, course, art: '/art/tideline-links.webp' })),
-    ]
+    entries = [...catalog, ...library().map(courseCard)]
     if (layout) id = tidelineBack.holes.some((h) => h.layout === layout) ? 'back' : 'tideline'
-    selected = Math.max(
-      0,
-      entries.findIndex((e) => e.id === id),
-    )
-    holeIndex = layout ? current().course.holes.findIndex((h) => h.layout === layout) : -1
-    if (current().practiceOnly && holeIndex === -1) holeIndex = 0
+    selected = entries.flatMap((entry) => entry.routes).find((route) => route.id === id) ?? links.routes[0]
+    holeIndex = layout ? selected.course.holes.findIndex((h) => h.layout === layout) : -1
+    if (selected.practiceOnly && holeIndex === -1) holeIndex = 0
     restore()
   }
-  function choose(i = -1) {
-    if (i === -1 && entries[index].practiceOnly) {
-      open(true, index)
-      return
-    }
-    selected = index
+  function choose(route, i = -1) {
+    selected = route
     holeIndex = i
     chooser.close()
     $('message').textContent = ''
     restore()
-    highlight(0, true)
+    // Only an explicit choice starts play. Loading or restoring a round also calls restore().
+    $(mode.value).click()
+  }
+  function routeButtons(group, routes, active, select) {
+    group.replaceChildren(
+      ...routes.map((route) => {
+        const button = document.createElement('button')
+        button.textContent = route.label ?? 'Play course ▸'
+        button.value = route.id
+        if (practice) button.setAttribute('aria-pressed', String(route === active))
+        else if (route === active) button.setAttribute('aria-current', 'true')
+        button.onclick = () => select(route)
+        return button
+      }),
+    )
   }
   function showCourse(step) {
-    const { course, art } = entries[index]
+    const { name, art, routes } = entries[index]
+    const playable = routes.filter((route) => !route.practiceOnly)
+    const active = preferred(playable)
+    ranked.disabled = !playable.every((route) => rankedCourses.has(route.id))
+    if (ranked.disabled && mode.value === ranked.value) mode.value = 'solo'
     $('poster').style.backgroundImage = 'url("' + art + '")'
     $('coursePosition').textContent = 'Course  ' + number(index + 1) + ' / ' + number(entries.length)
-    $('courseTitle').textContent = course.name
-    $('courseStats').textContent = stats(course)
-    $('poster').querySelector('.confirm').textContent = entries[index].practiceOnly
-      ? 'Choose hole ▸'
-      : 'Select course ▸'
-    $('poster').setAttribute('aria-label', 'Select ' + course.name)
+    $('courseTitle').textContent = name
+    $('courseStats').textContent = stats((playable.find((route) => route.combined) ?? active).course)
+    routeButtons($('courseRoutes'), playable, active, choose)
     $('courseDots').replaceChildren(
-      ...entries.map(({ course, art }, i) => {
+      ...entries.map(({ name, art }, i) => {
         const btn = document.createElement('button')
-        btn.setAttribute('aria-label', course.name)
+        btn.setAttribute('aria-label', name)
         btn.setAttribute('aria-current', String(i === index))
         const thumb = document.createElement('img'),
           label = document.createElement('span')
         thumb.src = art
         thumb.alt = ''
-        label.textContent = course.name
+        label.textContent = name
         btn.append(thumb, label)
         btn.onclick = () => {
           const delta = i - index
@@ -201,8 +233,20 @@ export function clubhouse(library, onSelect) {
       )
   }
   function showHoles() {
-    const { course, preview } = entries[index]
-    $('practiceName').textContent = course.name
+    const { name, routes } = entries[index]
+    const nines = routes.filter((route) => !route.combined)
+    $('practiceName').textContent = name
+    const group = $('practiceRoutes')
+    group.hidden = nines.length < 2
+    const active = preferred(nines)
+    routeButtons(group, nines, active, (route) => {
+      for (const btn of group.children) btn.setAttribute('aria-pressed', String(btn.value === route.id))
+      showTiles(route)
+    })
+    showTiles(active)
+  }
+  function showTiles(route) {
+    const { course, preview } = route
     $('choices').replaceChildren(
       ...course.holes.map((h, i) => {
         const b = document.createElement('button')
@@ -221,8 +265,8 @@ export function clubhouse(library, onSelect) {
         name.textContent = h.name
         line.textContent = 'Par ' + h.par + '  •  ' + yards(h) + ' yd'
         b.append(badge, name, line)
-        b.setAttribute('aria-pressed', String(index === selected && holeIndex === i))
-        b.onclick = () => choose(i)
+        b.setAttribute('aria-pressed', String(route === selected && holeIndex === i))
+        b.onclick = () => choose(route, i)
         return b
       }),
     )
@@ -232,18 +276,21 @@ export function clubhouse(library, onSelect) {
     if (practice) showHoles()
     else showCourse(step)
   }
-  function open(isPractice, start = selected) {
+  function open(isPractice) {
     practice = isPractice
-    index = start
+    mode.value = 'solo'
+    mode.hidden = practice || mode.options.length === 1
+    index = selectedIndex()
     $('chooseTitle').textContent = practice ? 'Practice' : 'Courses'
     $('carousel').hidden = practice
+    $('practiceRoutes').hidden = true
     $('practiceCourse').hidden = $('choices').hidden = !practice
     if (!chooser.open) chooser.showModal()
     cycle(0)
-    const tile = $('choices').children[index === selected ? Math.max(holeIndex, 0) : 0]
+    const tile = $('choices').children[Math.max(holeIndex, 0)]
     ;(practice ? tile : $('poster')).focus()
   }
-  $('routing').onclick = () => routeCard(current().course)
+  $('routing').onclick = () => routeCard(selected.course)
   $('courses').onclick = () => open(false)
   $('practice').onclick = () => open(true)
   $('closeChoices').onclick = () => chooser.close()
@@ -251,22 +298,47 @@ export function clubhouse(library, onSelect) {
   $('next').onclick = $('nextCourse').onclick = () => cycle(1)
   let swipe
   $('poster').onpointerdown = (e) => {
+    if (e.target.closest('button')) return
     swipe = e.clientX
     $('poster').setPointerCapture(e.pointerId)
   }
   $('poster').onpointerup = (e) => {
-    if (Math.abs(e.clientX - swipe) > 42) cycle(e.clientX < swipe ? 1 : -1)
+    if ($('poster').hasPointerCapture(e.pointerId) && Math.abs(e.clientX - swipe) > 42)
+      cycle(e.clientX < swipe ? 1 : -1)
   }
   $('poster').onclick = (e) => {
-    if (!e.detail || Math.abs(e.clientX - swipe) <= 42) choose()
+    if (!e.target.closest('button') && Math.abs(e.clientX - swipe) <= 42)
+      $('courseRoutes').querySelector('[aria-current]').click()
   }
   chooser.onkeydown = (e) => {
+    if (e.target === mode) return
+    if (e.target === $('poster') && ['Enter', ' '].includes(e.key)) {
+      e.stopPropagation()
+      e.preventDefault()
+      $('courseRoutes').querySelector('[aria-current]').click()
+      return
+    }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
     const tiles = Array.from($('choices').children)
     const i = tiles.indexOf(document.activeElement)
     const dx = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0
-    if (practice && i >= 0) {
+    const group = e.target.closest('.route-options')
+    if (group && dx) {
+      const buttons = Array.from(group.children)
+      buttons[(buttons.indexOf(e.target) + dx + buttons.length) % buttons.length].focus()
+    } else if (!practice && e.key === 'ArrowDown') {
+      $('courseRoutes').querySelector('[aria-current]').focus()
+    } else if (!practice && e.key === 'ArrowUp') {
+      $('poster').focus()
+    } else if (practice && group && e.key === 'ArrowDown') {
+      tiles[0].focus()
+    } else if (practice && i >= 0) {
       const columns = getComputedStyle($('choices')).gridTemplateColumns.split(' ').length
+      if (e.key === 'ArrowUp' && i < columns && !$('practiceRoutes').hidden) {
+        $('practiceRoutes').querySelector('[aria-pressed=true]').focus()
+        e.preventDefault()
+        return
+      }
       const delta = dx || (e.key === 'ArrowUp' ? -columns : columns)
       tiles[(i + delta + tiles.length) % tiles.length].focus()
     } else if (dx) {

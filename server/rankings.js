@@ -4,9 +4,24 @@ import { randomBytes, createHash } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import { newRound, nextHole, takeShot, newWind } from '../src/golf/round.js'
+import { newRound, nextHole, newWind } from '../src/golf/round.js'
 import { rankedCourses as courses } from '../src/golf/course.js'
 import { dailyHole } from '../src/golf/daily.js'
+import {
+  dailyHoleResult,
+  dailySwing,
+  holeBoard,
+  holeCounts,
+  holePersonal,
+  holeRows,
+  holeWrites,
+  publicGame,
+  queryHoleIndex,
+  rankedHole,
+  replayHole,
+  topShotReel,
+  topShots,
+} from './hole-rankings.js'
 
 const secret = () => randomBytes(32).toString('hex')
 const digest = (key) => createHash('sha256').update(key).digest('hex')
@@ -27,6 +42,7 @@ function openDatabase(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(directory, 'clubhouse.sqlite'))
   db.exec(`
+    PRAGMA foreign_keys = ON;
     PRAGMA busy_timeout = 3000;
     CREATE TABLE IF NOT EXISTS players(
       id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, token TEXT UNIQUE, recovery TEXT UNIQUE
@@ -38,6 +54,16 @@ function openDatabase(directory) {
     CREATE TABLE IF NOT EXISTS rounds(
       board TEXT, player INTEGER REFERENCES players, updated INTEGER, game TEXT,
       PRIMARY KEY(board,player)
+    );
+    CREATE TABLE IF NOT EXISTS hole_scores(
+      hole TEXT NOT NULL, player INTEGER NOT NULL REFERENCES players ON DELETE CASCADE,
+      score INTEGER NOT NULL, PRIMARY KEY(hole,player)
+    );
+    CREATE INDEX IF NOT EXISTS hole_best ON hole_scores(hole,score);
+    CREATE INDEX IF NOT EXISTS hole_player ON hole_scores(player);
+    CREATE TABLE IF NOT EXISTS top_shots(
+      hole TEXT PRIMARY KEY NOT NULL, player INTEGER NOT NULL REFERENCES players ON DELETE CASCADE,
+      quality REAL NOT NULL, wind TEXT NOT NULL, shot TEXT NOT NULL
     );
   `)
   // Import only once. An old token must never become valid again after recovery.
@@ -120,6 +146,17 @@ export function rankings(directory, clock = Date.now) {
       ).changes > 0
     return { improved, ...best(board, player) }
   }
+  function readHole(key, player) {
+    return holeBoard(
+      query(holeRows).all(key),
+      query(holeCounts).all(key),
+      player,
+      player && query(holePersonal).get(key, player.id),
+    )
+  }
+  function recordHole(key, player, result) {
+    for (const { statement, values } of holeWrites(key, player.id, result)) query(statement).run(...values)
+  }
   router.use(
     (req, res, next) => {
       res.set('Cache-Control', 'no-store')
@@ -131,7 +168,7 @@ export function rankings(directory, clock = Date.now) {
   )
   router.use((req, res, next) => {
     const token = digest(req.get('authorization')?.replace(/^Bearer /, '') || '')
-    req.player = query('SELECT id,name FROM players WHERE token=?').get(token)
+    req.player = query('SELECT id,name,token FROM players WHERE token=?').get(token)
     next()
   })
   router.post('/players', (req, res) => {
@@ -163,6 +200,19 @@ export function rankings(directory, clock = Date.now) {
     if (!row) return res.status(401).json({ error: 'Invalid or already used recovery code.' })
     res.json({ token, name: row.name })
   })
+  router.post('/delete', (req, res) => {
+    if (!req.player) return res.sendStatus(401)
+    if (req.body?.confirm !== req.player.name)
+      return res.status(400).json({ error: 'Confirm your public name.' })
+    const removed = transaction(db, () => {
+      if (!query('SELECT id FROM players WHERE id=? AND token=?').get(req.player.id, req.player.token)) return false
+      query('DELETE FROM rounds WHERE player=?').run(req.player.id)
+      query('DELETE FROM scores WHERE player=?').run(req.player.id)
+      return query('DELETE FROM players WHERE id=?').run(req.player.id).changes > 0
+    })
+    if (!removed) return res.sendStatus(401)
+    res.json({ removed })
+  })
   router.param('id', (req, res, next, id) => {
     if (id === 'daily') req.daily = dailyHole(clock())
     else if (!courses.has(id)) return res.sendStatus(404)
@@ -170,6 +220,14 @@ export function rankings(directory, clock = Date.now) {
       return res.status(401).json({ error: 'Open rankings and sign in again.' })
     req.board = req.daily?.date || id
     next()
+  })
+  router.get('/top-shots', (req, res) => {
+    res.json(topShotReel(query(topShots).all()))
+  })
+  router.get('/:id/hole', (req, res) => {
+    const hole = rankedHole(req.params.id, queryHoleIndex(req.query.index), req.daily)
+    if (!hole) return res.status(404).json({ error: 'Unknown hole.' })
+    res.json(readHole(hole.key, req.player))
   })
   router.get('/:id', (req, res) => {
     const { board, player, daily } = req
@@ -201,9 +259,30 @@ export function rankings(directory, clock = Date.now) {
       save(board, player.id, next)
       return next
     })
-    res.json(game)
+    res.json(publicGame(game))
   })
   const expired = (res) => res.status(409).json({ error: 'Round expired. Reopen the board.' })
+  router.post('/:id/hole', (req, res) => {
+    const { board, daily, player } = req
+    const { index, ticket, shots } = req.body || {}
+    const hole = rankedHole(req.params.id, index, daily)
+    if (!hole || daily) return res.status(404).json({ error: 'Unknown hole.' })
+    const game = gameFor(board, player.id)
+    if (!game || game.ticket !== ticket) return expired(res)
+    const result = replayHole(hole.hole, game.winds?.[index], shots)
+    if (!result) return res.status(422).json({ error: 'Hole could not be verified.' })
+    const response = transaction(db, () => {
+      // A second host process may have started a new round during replay.
+      if (
+        gameFor(board, player.id)?.ticket !== ticket ||
+        !query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token)
+      ) return
+      recordHole(hole.key, player, result)
+      return readHole(hole.key, player)
+    })
+    if (!response) return expired(res)
+    res.json(response)
+  })
   // A daily attempt advances one accepted swing at a time. Retries can only
   // replay the last acknowledgement, never replace an earlier swing.
   router.post('/:id/shot', (req, res) => {
@@ -215,24 +294,18 @@ export function rankings(directory, clock = Date.now) {
       if (!game || game.ticket !== ticket) return
       if (game.round.turn === turn + 1 && game.last) return game
       if (game.result || turn !== game.round.turn || !Number.isFinite(input?.timing)) return
-      const shot = takeShot(daily.course, game.round, input)
-      if (!shot) return
-      game.last = {
-        aim: input.aim,
-        club: input.club,
-        power: input.power,
-        timing: input.timing,
-        spin: input.spin,
-      }
+      if (!dailySwing(daily.course, game, input)) return
       if (game.round.stage === 'card') {
-        game.result = record(board, player.id, game.round.players[0].scores[0])
+        const result = dailyHoleResult(daily, game)
+        game.result = record(board, player.id, result.score)
+        recordHole(rankedHole('daily', 0, daily).key, player, result)
         nextHole(daily.course, game.round)
       }
       save(board, player.id, game)
       return game
     })
     if (!response) return expired(res)
-    res.json(response)
+    res.json(publicGame(response))
   })
   router.post('/:id/finish', (req, res) => {
     const { board, player } = req

@@ -160,3 +160,57 @@ export function headlandPass({ plan, height }) {
   pass.pin = plan.hole.pin
   return pass
 }
+
+// Broadcast cuts use the actual ball position, including slope, spin and bounce.
+// Keep the lens on the same side of the line as the shot travels downrange.
+export function highlightCamera(eye, look, aspect, height, ball, shot, elapsed, replay) {
+  const roll = shot.reaction?.roll ?? shot.duration
+  const portrait = 1 - smooth(aspect, 0.5, 1.3)
+  const angle = shot.address
+  const x = Math.sin(angle),
+    z = -Math.cos(angle)
+  const left = Math.hypot(shot.to.x - ball.x, shot.to.z - ball.z)
+  const t = elapsed / roll
+  let fov
+  if (shot.reaction?.kind && elapsed >= roll + 280 && replay !== 'instant') {
+    // Three-quarter portrait from downrange. Slowly push in on the reaction.
+    // Pull back far enough for a raised club, including narrow phones.
+    const depth = 4.95 + Math.max(0, 4.65 / aspect - 4.95) - 0.46 * smooth(elapsed - roll, 300, 2150)
+    const { from } = shot
+    look.set(
+      from.x + z * 0.94,
+      height(from.x, from.z) + (shot.reaction.kind === 'ace' ? 1.47 : 1.18),
+      from.z - x * 0.94,
+    )
+    eye.set(look.x + x * depth - z * 2.1, look.y + 0.19, look.z + z * depth + x * 2.1)
+    fov = 41 + portrait * 15
+  } else if (replay) {
+    look.copy(ball)
+    if (t < (shot.air ? 0.18 : 0.52)) {
+      // Low tracking shot across the player's open side.
+      const side = shot.air ? 6.8 : 3.2
+      eye.set(ball.x - z * side - x * 2.8, ball.y + (shot.air ? 1.9 : 0.86), ball.z + x * side - z * 2.8)
+      look.y += 0.38
+      fov = 41
+    } else if (shot.air && t < shot.air.fraction * 0.94) {
+      const sweep = (t - 0.18) * 1.4
+      const back = 14 * Math.sin(sweep)
+      const side = 14 * Math.cos(sweep)
+      eye.set(ball.x - z * side - x * back, ball.y + 6.2, ball.z + x * side - z * back)
+      fov = 54
+    } else {
+      // Green-side camera just beyond the flag, following the final break.
+      const span = Math.min(12, left * 0.55)
+      eye.set(
+        shot.to.x + x * 1.8 - z * (2.5 + span),
+        height(shot.to.x, shot.to.z) + 0.82 + span,
+        shot.to.z + z * 1.8 + x * (2.5 + span),
+      )
+      look.y += 0.13
+      fov = 35 + Math.min(18, left * 3)
+    }
+    fov += portrait * 12
+  } else return
+  eye.y = Math.max(eye.y, height(eye.x, eye.z) + 0.65)
+  return fov
+}

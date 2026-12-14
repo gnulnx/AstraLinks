@@ -845,3 +845,54 @@ th {
   .club-dialog #modalTitle { font-size: 29px; }
   .club-dialog #modalActions { padding-block: 9px 12px; }
 }
+
+#game.broadcasting > :not(#world, #broadcast) { visibility: hidden; }
+#broadcast {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(transparent 70%, #001e264d);
+  font-family: 'Barlow Condensed', sans-serif;
+}
+.replay-actions, .replay-title {
+  position: absolute;
+  background: var(--panel);
+  box-shadow: 0 6px 24px #001a2440;
+}
+.replay-actions { right: 4%; top: 5%; pointer-events: auto; }
+#broadcast button {
+  padding: 11px 14px;
+  color: var(--cream);
+  border-left: 1px solid var(--rule);
+  font: 700 17px 'Barlow Condensed', sans-serif;
+  text-transform: uppercase;
+}
+.replay-title {
+  bottom: 6%;
+  left: 4%;
+  padding: 12px 24px 14px 16px;
+  border-left: 5px solid var(--brass);
+  max-width: 92%;
+}
+#broadcast small { color: var(--brass); text-transform: uppercase; }
+.replay-title strong {
+  display: block;
+  text-transform: uppercase;
+  font: italic 800 clamp(26px, 4vw, 44px)/1 'Barlow Condensed', sans-serif;
+  margin: 3px 0;
+}
+#clipDetail { font-size: clamp(15px, 2vw, 19px); }
+#clipProgress {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  background: var(--brass);
+  transform-origin: left;
+}
+@media (max-height: 500px) {
+  .replay-title { padding: 6px 12px; bottom: 3%; }
+  .replay-title strong { font-size: 21px; }
+}
+#game.broadcasting #broadcast { visibility: visible; }

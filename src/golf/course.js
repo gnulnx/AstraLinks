@@ -47,6 +47,7 @@ export const tidelineFull = {
 }
 export function holeNumber(course, index) {
   if (course.holes.length === 1 && Number.isInteger(course.practice)) return course.practice
+  if (course.holes.length === 9 && course.firstHole === 10) return index + 10
   const backIndex = back.indexOf(course.holes[index]?.layout)
   return backIndex < 0 ? index + 1 : backIndex + 10
 }

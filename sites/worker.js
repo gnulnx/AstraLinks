@@ -1,7 +1,22 @@
 import { dailyHole } from '../src/golf/daily.js'
 import { rankedCourses as courses } from '../src/golf/course.js'
-import { newRound, takeShot, nextHole, newWind } from '../src/golf/round.js'
+import { newRound, nextHole, newWind } from '../src/golf/round.js'
 import { replay, handleError } from '../src/golf/verification.js'
+import {
+  dailyHoleResult,
+  dailySwing,
+  holeBoard,
+  holeCounts,
+  holePersonal,
+  holeRows,
+  holeWrites,
+  publicGame,
+  queryHoleIndex,
+  rankedHole,
+  replayHole,
+  topShotReel,
+  topShots,
+} from '../server/hole-rankings.js'
 
 const hex = (data) =>
   Array.from(new Uint8Array(data), (n) => n.toString(16).padStart(2, '0')).join('')
@@ -52,6 +67,10 @@ export async function rankings(request, db, route) {
     if (!body || typeof body !== 'object') return fail('Invalid request')
   }
   const sql = (statement, ...values) => db.prepare(statement).bind(...values)
+  if (!write && route === 'top-shots') {
+    const { results } = await sql(topShots).all()
+    return reply(topShotReel(results))
+  }
   if (write && route === 'players') {
     const error = handleError(body.name)
     if (error) return fail(error)
@@ -105,7 +124,27 @@ export async function rankings(request, db, route) {
   const daily = id === 'daily' ? dailyHole() : null
   const board = daily?.date || id
   const course = daily?.course || courses.get(id)
-  if (!course || extra !== undefined || (!write && action)) return fail('Unknown board', 404)
+  if (!course || extra !== undefined || (!write && action && action !== 'hole'))
+    return fail('Unknown board', 404)
+  const index = write ? body.index : queryHoleIndex(new URL(request.url).searchParams.get('index'))
+  const hole = action === 'hole' && rankedHole(id, index, daily)
+  if (action === 'hole' && (!hole || (write && daily))) return fail('Unknown hole.', 404)
+  const holeReads = () => [
+    sql(holeRows, hole.key),
+    sql(holeCounts, hole.key),
+    ...(player ? [sql(holePersonal, hole.key, player.id)] : []),
+  ]
+  const holeReply = ([rows, counts, personal]) =>
+    reply(holeBoard(rows.results, counts.results, player, personal?.results[0]))
+  if (!write && hole) return holeReply(await db.batch(holeReads()))
+  // A competing start, swing or deletion must not be able to commit a stale replay.
+  const guardRound = (condition, value) => ({
+    statement: `SELECT 1 FROM rounds r JOIN players p ON p.id=r.player
+      WHERE r.board=? AND r.player=? AND ${condition} AND p.token=?`,
+    values: [board, player.id, value, key],
+  })
+  const writeHole = (which, result, guard) =>
+    holeWrites(which.key, player.id, result, guard).map(({ statement, values }) => sql(statement, ...values))
   const best = () =>
     sql(
       `SELECT name,score,1+(SELECT count(*) FROM rounds WHERE board=r.board AND score<r.score) AS rank
@@ -155,26 +194,36 @@ export async function rankings(request, db, route) {
     ).first()
     const started = JSON.parse((row || (await get())).game)
     if (started.done) started.result = { ...(await best()), improved: started.improved }
-    return reply(started)
+    return reply(publicGame(started))
   }
   const current = await get()
   if (!current) return expired()
   const game = JSON.parse(current.game)
   if (game.ticket !== body.ticket) return expired()
+  if (hole) {
+    const result = replayHole(hole.hole, game.winds?.[index], body.shots)
+    if (!result) return fail('Hole could not be verified.', 422)
+    const guard = guardRound("json_extract(r.game,'$.ticket')=?", body.ticket)
+    const writes = writeHole(hole, result, guard)
+    const [active, ...results] = await db.batch([
+      sql(guard.statement, ...guard.values), ...writes, ...holeReads(),
+    ])
+    return active.results.length ? holeReply(results.slice(writes.length)) : expired()
+  }
   let score
+  let dailyResult
   if (daily && action === 'shot') {
     if (game.last && game.round.turn === body.turn + 1) {
       if (game.done) game.result = { ...(await best()), improved: true }
-      return reply(game)
+      return reply(publicGame(game))
     }
     const input = body.input
     if (game.done || game.round.turn !== body.turn || !Number.isFinite(input?.timing))
       return expired()
-    if (!takeShot(course, game.round, input)) return fail('Invalid swing', 422)
-    const { aim, club, power, timing, spin } = input
-    game.last = { aim, club, power, timing, spin }
+    if (!dailySwing(course, game, input)) return fail('Invalid swing', 422)
     if (game.round.stage === 'card') {
-      score = game.round.players[0].scores[0]
+      dailyResult = dailyHoleResult(daily, game)
+      score = dailyResult.score
       nextHole(course, game.round)
     }
   } else if (!daily && action === 'finish') {
@@ -184,20 +233,30 @@ export async function rankings(request, db, route) {
   } else return fail('Invalid action', 404)
   game.done = Boolean(score)
   game.improved = game.done && (current.score === null || score < current.score)
-  const updated = await sql(
+  const revision = secret()
+  const update = sql(
     `UPDATE rounds SET revision=?,updated=?,game=?,score=?
-    WHERE board=? AND player=? AND revision=? RETURNING player`,
-    secret(),
+    WHERE board=? AND player=? AND revision=?
+    AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?) RETURNING player`,
+    revision,
     Date.now(),
     JSON.stringify(game),
     game.improved ? score : current.score,
     board,
     player.id,
     current.revision,
-  ).first()
+    key,
+  )
+  let updated
+  if (dailyResult) {
+    const guard = guardRound('r.revision=?', revision)
+    const writes = writeHole(rankedHole('daily', 0, daily), dailyResult, guard)
+    const [result] = await db.batch([update, ...writes])
+    updated = result.results[0]
+  } else updated = await update.first()
   if (!updated) return fail('This round changed in another tab. Reopen the board.', 409)
   if (game.done) game.result = { ...(await best()), improved: game.improved }
-  return reply(daily ? game : game.result)
+  return reply(daily ? publicGame(game) : game.result)
 }
 
 export default {

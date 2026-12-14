@@ -2,7 +2,7 @@ import * as T from 'three'
 import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
-import { headlandPass,courseCamera } from './camera.js'
+import { headlandPass,courseCamera,highlightCamera } from './camera.js'
 import { shotEffects } from './shot-effects.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
@@ -431,7 +431,7 @@ export function createScene(canvas) {
     desired.set(x, foreground + 48 - 29 * descent, z)
     look.y = height(look.x, look.z) + 0.6
   }
-  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, club=2, swingState, elapsed=-1 }) {
+  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, club=2, swingState, elapsed=-1 }) {
     if(!world || !ball)return
     const width=canvas.clientWidth || 800,heightPx=canvas.clientHeight || 500
     if(canvas.width!==Math.floor(width*renderer.getPixelRatio()) || canvas.height!==Math.floor(heightPx*renderer.getPixelRatio()))renderer.setSize(width,heightPx,false)
@@ -450,7 +450,7 @@ export function createScene(canvas) {
     const playingClub=shot?.club ?? club
     const putt=playingClub===5
     if (shot?.air) ballMesh.position.y-=.09*(1-T.MathUtils.smoothstep(elapsed,0,200))
-    golfer.body.visible=!flight || putt || Math.hypot(origin.x-ball.x,origin.z-ball.z)<18
+    golfer.body.visible=!flight || putt || (shot?.reaction?.kind && elapsed>=shot.reaction.at) || Math.hypot(origin.x-ball.x,origin.z-ball.z)<18
     golferShadow.visible=golfer.body.visible
     if(golfer.body.visible){
       golfer.body.position.set(origin.x,ground,origin.z);golfer.body.rotation.y=-bearing
@@ -491,7 +491,7 @@ export function createScene(canvas) {
         const rise=Math.max(0,ballMesh.position.y-ground)
         view*=1-smooth(Math.max(traveled,rise*1.27),2.19,7.2)
       }
-      else if(!shot.reaction)view*=1-smooth(traveled,3,16)
+      else if(!shot.reaction || shot.reaction.sunk)view*=1-smooth(traveled,3,16)
     }
     if(view>.001 && mode!=='flyover'){
       const portrait=1-smooth(camera.aspect,.5,1.35)
@@ -506,6 +506,9 @@ export function createScene(canvas) {
       desired.lerp(V(x,cameraY,z),view)
       look.lerp(V(origin.x,ground+targetY,origin.z),view)
       fov=T.MathUtils.lerp(fov,(putt?43:39)+portrait*8,view)
+    }
+    if (flight && shot) {
+      fov = highlightCamera(desired,look,camera.aspect,height,ballMesh.position,shot,elapsed,replay) ?? fov
     }
     // Leave room for the swing bar on short landscape screens.
     if (mode === 'aim' && width > heightPx)
@@ -538,8 +541,8 @@ export function createScene(canvas) {
     }
     renderShot(camera, ballMesh, shot, fraction)
     if(sunset) golfer.body.visible=ballMesh.visible=ballShadow.visible=false
-    if(shot?.reaction?.sunk) {
-      const drop=smooth(elapsed-shot.reaction.at,-45,90)
+    if(shot?.reaction?.sunk || (replay && shot?.highlight?.sunk)) {
+      const drop=smooth(elapsed-(shot.reaction?.at ?? shot.duration),-45,90)
       ballMesh.position.y-=drop*.21
       ballShadow.visible=drop===0
       ballMesh.visible=drop<1

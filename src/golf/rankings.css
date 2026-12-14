@@ -240,3 +240,31 @@
   #claim #nicknameInfo { font-size: 15px; margin-block: 4px 7px; }
   #board #playerTools { padding-bottom: 5px; }
 }
+
+#boardHole {
+  display: block;
+  width: 100%;
+  padding: 10px 16px;
+  background: #e8e6cf;
+  color: #103937;
+  border: 0;
+  font: 700 18px var(--title);
+}
+#boardHole[hidden] { display: none; }
+.hole-board {
+  padding: 10px var(--gutter);
+  font: 700 15px/1.35 var(--type);
+  letter-spacing: .035em;
+}
+.hole-board strong { display: block; margin-bottom: 4px; }
+.hole-board div {
+  display: grid;
+  grid-template-columns: minmax(55px, 15%) 1fr 30px;
+  padding: 2px 8px;
+  border-top: 1px solid #07373724;
+  text-transform: none;
+  font-size: 17px;
+}
+.hole-board span:last-child { text-align: right; }
+.hole-board .current-score { background: #ffe29a; }
+.hole-board small { display: block; text-align: center; }

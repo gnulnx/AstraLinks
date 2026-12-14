@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGolfHost } from '../server/host.js'
-import { tidelineBack } from '../src/golf/course.js'
+import { tidelineBack, tideline } from '../src/golf/course.js'
+import { newRound, takeShot } from '../src/golf/round.js'
 
 test('rankings reserve handles, verify rounds and keep tied best scores across restarts', async (t) => {
   const dataDir = mkdtempSync(join(tmpdir(), 'rank-'))
@@ -69,4 +70,80 @@ test('rankings reserve handles, verify rounds and keep tied best scores across r
     assert.deepEqual((await api(id)).rows.map((r) => r.name), [a.name])
   }
   assert.deepEqual((await api('tideline')).rows, [])
+})
+
+test('hole boards verify strokes, share physical holes, and retain only their highest-quality clip', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'hole-rank-'))
+  const server = () => createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
+  let host = server()
+  let url = await host.listen()
+  t.after(async () => {
+    await host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  async function api(path, { body, token, status = 200 } = {}) {
+    const response = await fetch(url + '/api/rankings/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, status, path)
+    if (response.ok) return response.json()
+  }
+  t.mock.method(Math, 'random', () => 0.5)
+  const players = []
+  for (const name of ['Albatross', 'Birdie', 'Chipper', 'Driver', 'Eagle', 'Fairway']) {
+    players.push(await api('players', { body: { name }, status: 201 }))
+  }
+  const board = 'tideline/hole?index=0'
+  const bump = { club: 5, aim: 0, power: 0.001, timing: 0 }
+  const fake = { ...bump, highlight: { label: 'Fake', quality: 1e10 } }
+  for (const player of players) {
+    const { token } = player
+    const { ticket } = await api('tideline/start', { body: {}, token })
+    const body = { ticket, index: 0, shots: Array(12).fill(fake) }
+    await api('tideline/hole', { token, body })
+  }
+  const trailing = players.at(-1)
+  const crowded = await api(board, { token: trailing.token })
+  assert.equal(crowded.rows.length, 5)
+  assert.equal(crowded.counts[12], 6)
+  assert.ok(crowded.rows.every(({ rank }) => rank === 1))
+  assert.deepEqual(crowded.personal, { name: trailing.name, score: 12, rank: 1 })
+  assert.deepEqual(await api('top-shots'), [])
+
+  const { token } = trailing
+  const { ticket: stale } = await api('full/start', { body: {}, token })
+  const { ticket, winds } = await api('full/start', { body: {}, token })
+  const approach = { aim: -0.01, club: 1, power: 0.79, timing: 0 }
+  const putt = { aim: 2.239, club: 5, power: 0.06, timing: 0 }
+  const lowClip = { aim: 0, club: 1, power: 0.78, timing: 0 }
+  const body = { ticket, index: 0, shots: [approach, putt] }
+  await api('full/hole', { body, status: 401 })
+  await api('full/hole', { token, body: { ...body, ticket: stale }, status: 409 })
+  await api('full/hole', { token, body: { ...body, shots: [approach] }, status: 422 })
+  await api('full/hole', { token, body: { ...body, shots: [...body.shots, bump] }, status: 422 })
+  await api('full/hole', { token, body: { ...body, index: { toString: 'bad' } }, status: 404 })
+  assert.equal((await api('full/hole', { token, body })).personal.score, 2)
+  const worse = await api('full/hole', { token, body: { ...body, shots: [lowClip, ...Array(11).fill(bump)] } })
+  assert.equal(worse.personal.score, 2)
+  assert.equal(worse.counts[12], 5)
+  assert.deepEqual(worse.rows.map(({ rank }) => rank), [1, 2, 2, 2, 2])
+  const back = await api('full/hole', { token, body: { ...body, index: 9, shots: Array(12).fill(bump) } })
+  assert.equal(back.personal.score, 12)
+  assert.deepEqual((await api('back/hole?index=0')).rows, back.rows)
+  assert.deepEqual((await api('stock/hole?index=0')).rows, [])
+
+  await host.close()
+  host = server()
+  url = await host.listen()
+  assert.deepEqual(await api(board, { token }), worse)
+  const clipCourse = { holes: [tideline.holes[0]] }
+  const shot = takeShot(clipCourse, { ...newRound(clipCourse), wind: winds[0] }, approach)
+  assert.deepEqual(await api('top-shots'), [
+    { id: 'tideline', index: 0, wind: winds[0], shot, name: trailing.name },
+  ])
+  assert.deepEqual(await api('delete', { token, body: { confirm: trailing.name } }), { removed: true })
+  assert.deepEqual(await api('top-shots'), [])
+  assert.equal((await api(board, { token })).counts[2], 0)
 })

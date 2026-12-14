@@ -31,14 +31,23 @@ try {
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
   await page.locator('#carousel').waitFor()
+  assert.ok(await page.locator('#courseMode').isHidden())
   await page.keyboard.press('Escape')
   await page.tap('#solo')
   await page.locator('#game').waitFor()
   assert.match(await page.textContent('#wind'), /12 mph/)
   assert.equal(await page.textContent('#holeLabel'), 'Stormbreak Cove')
+  await page.tap('#exitGame')
+  await page.locator('#modalActions button').last().tap()
+  await page.tap('#practice')
+  await page.tap('#practiceRoutes button[value=back]')
+  await page.locator('#choices button').nth(4).tap()
+  assert.ok(await page.locator('#game').isVisible())
+  assert.equal(await page.textContent('#holeLabel'), 'The Bellows')
+  assert.match(await page.textContent('#holeStats'), /14.*PRACTICE/)
   assert.deepEqual(errors, [])
   console.log(
-    'PASS standalone build, keyboard menu and same-wind challenge with no server requests',
+    'PASS standalone build, keyboard menu, direct practice and same-wind challenge with no server requests',
   )
 } finally {
   await browser.close()

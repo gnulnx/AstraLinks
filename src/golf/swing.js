@@ -43,6 +43,12 @@ export function swingTiming(swing, now) {
 export function playbackFraction(shot, elapsed) {
   const t = Math.max(0, Math.min(1, elapsed / shot.duration))
   if (!shot.air) return t
+  // The added celebration must not change the pace or time of cup contact.
+  if (shot.reaction) {
+    const roll = shot.reaction.roll
+    if (elapsed >= roll) return t
+    return playbackFraction({ ...shot, reaction: null, duration: roll }, elapsed) * roll / shot.duration
+  }
   const follow = Math.min(shot.duration * 0.19, 280)
   const tChase = Math.max(0, (elapsed - follow) / (shot.duration - follow))
   const ramp = Math.min(0.57, 700 / (shot.duration - follow))

@@ -441,7 +441,7 @@ export function createGolfer(scene, contactShadow) {
       shadow.position.copy(toe).lerp(ankle, 0.63)
       shadow.position.y = ground(shadow.position.x, shadow.position.z) + 0.032
       const lift = toe.y - ground(toe.x, toe.z)
-      shadow.scale.setScalar(1 - 4 * lift)
+      shadow.scale.setScalar(Math.max(0, 1 - 4 * lift))
       shadow.rotation.z = Math.atan2(ankle.z - toe.z, toe.x - ankle.x)
       segment(part.sleeve, elbow, socket)
       segment(part.forearm, hand, elbow)

@@ -1,4 +1,4 @@
-import { sqliteTable, integer, text, primaryKey, index } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, integer, real, text, primaryKey, index } from 'drizzle-orm/sqlite-core'
 
 export const players = sqliteTable('players', {
   id: integer('id').primaryKey(),
@@ -23,3 +23,25 @@ export const rounds = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.board, t.player] }), index('best').on(t.board, t.score)],
 )
+
+export const holeScores = sqliteTable(
+  'hole_scores',
+  {
+    hole: text('hole').notNull(),
+    player: integer('player').notNull().references(() => players.id, { onDelete: 'cascade' }),
+    score: integer('score').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.hole, t.player] }),
+    index('hole_best').on(t.hole, t.score),
+    index('hole_player').on(t.player),
+  ],
+)
+
+export const topShots = sqliteTable('top_shots', {
+  hole: text('hole').primaryKey().notNull(),
+  player: integer('player').notNull().references(() => players.id, { onDelete: 'cascade' }),
+  quality: real('quality').notNull(),
+  wind: text('wind').notNull(),
+  shot: text('shot').notNull(),
+})

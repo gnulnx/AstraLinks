@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { createGolfHost } from '../server/host.js'
-import { tidelineBack, rankedCourses } from '../src/golf/course.js'
+import { tidelineBack, rankedCourses, holeNumber } from '../src/golf/course.js'
 
 const host = createGolfHost({ port: 0, hostname: '127.0.0.1' })
 const url = process.env.GOLF_URL || (await host.listen()) + '/'
@@ -11,13 +11,40 @@ try {
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
     args: ['--enable-unsafe-swiftshader'],
   })
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true })
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    hasTouch: true,
+    // Keep the desktop layout but reduce the WebGL workload on software-rendered CI.
+    deviceScaleFactor: process.env.CI ? 0.5 : 1,
+  })
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   const key = (k) => page.keyboard.press(k)
   const label = (id) => page.locator('#' + id).textContent()
   const click = (id) => page.locator('#' + id).click()
-  page.setDefaultTimeout(7000)
+  page.setDefaultTimeout(process.env.CI ? 60000 : 15000)
+  async function checkTee(name, number, section) {
+    // A selected clubhouse label alone is not evidence that play started.
+    assert.ok(await page.locator('#game').isVisible(), name + ' should open directly on the tee')
+    assert.ok(await page.locator('#chooser').isHidden())
+    assert.ok(await page.locator('#lobby').isHidden())
+    assert.equal(await label('holeLabel'), name)
+    const expected = 'HOLE ' + String(number).padStart(2, '0') + ' / ' + section
+    assert.equal((await label('holeStats')).split('  ·  ')[0], expected)
+    assert.equal(await label('ownership'), 'SOLO ROUND')
+    assert.ok(await page.locator('#swing').isVisible())
+    assert.ok(await page.locator('#swing').isEnabled())
+    await click('exitGame')
+    await page.locator('#modalActions button').last().click()
+    await page.locator('#lobby').waitFor()
+  }
+  async function checkRoute(id) {
+    const course = rankedCourses.get(id)
+    assert.ok(course, 'Missing course fixture for ' + id)
+    const number = holeNumber(course, 0)
+    const section = number === 10 ? 'BACK 9' : String(course.holes.length).padStart(2, '0')
+    await checkTee(course.holes[0].name, number, section)
+  }
   await page.goto(url)
   assert.match(await page.title(), /AstraLinks/)
   await page.getByRole('heading', { name: 'AstraLinks' }).waitFor()
@@ -29,32 +56,106 @@ try {
   await key('ArrowDown')
   await key('Enter')
   await page.locator('#carousel').waitFor()
+  const dots = page.locator('#courseDots button')
+  const names = await dots.allTextContents()
+  assert.equal(new Set(names).size, names.length, 'Each course should have one card')
+  assert.ok(names.includes('Tideline Links'))
+  assert.ok(names.includes('Coastal Nine'))
+  assert.deepEqual(await page.locator('#courseRoutes button').allTextContents(), [
+    'Front 9',
+    'Back 9',
+    'All 18',
+  ])
+  assert.match(await label('courseStats'), /18 holes.*Par 72.*6,500/)
+  for (let i = 0; i < names.indexOf('Coastal Nine'); i++) await key('ArrowRight')
+  assert.equal(await label('courseTitle'), 'Coastal Nine')
+  assert.equal(await page.locator('#courseRoutes button').count(), 1)
+  await key('Enter')
+  await checkRoute('stock')
+  assert.equal(await label('selectionName'), 'Coastal Nine')
+  await click('practice')
   await key('ArrowRight')
   await key('Enter')
-  assert.equal(await label('selectionName'), 'Coastal Nine')
+  await checkTee('Salt Marsh', 2, 'PRACTICE')
+
+  // Walk every card and every round button, including new catalog entries.
+  await click('courses')
+  const seen = new Set()
+  const count = await dots.count()
+  for (let i = 0; i < count; i++) {
+    await dots.nth(i).click()
+    const routes = page.locator('#courseRoutes button')
+    const ids = await routes.evaluateAll((buttons) => buttons.map((button) => button.value))
+    assert.ok(ids.length, names[i] + ' has no playable routes')
+    for (const id of ids) {
+      assert.ok(!seen.has(id), 'Duplicate route ' + id)
+      seen.add(id)
+      await page.locator('#courseRoutes button[value="' + id + '"]').click()
+      await checkRoute(id)
+      await click('courses')
+    }
+  }
+  assert.deepEqual(seen, new Set(rankedCourses.keys()))
+
+  // Alternative modes must use the chosen route without starting a solo round.
+  await page.getByRole('button', { name: 'Tideline Links', exact: true }).click()
+  await page.selectOption('#courseMode', 'playRanked')
+  await page.locator('#courseRoutes button[value=back]').click()
+  await page.locator('#handle').waitFor()
+  assert.equal(await label('boardTitle'), 'Tideline Back Nine')
+  await click('boardClose')
+  await click('courses')
+  assert.equal(await page.inputValue('#courseMode'), 'solo')
+  await page.selectOption('#courseMode', 'lan')
+  await page.locator('#courseRoutes button[value=full]').click()
+  const details = page.locator('.online-round-details')
+  assert.match(await details.innerText(), /Tideline 18.*18 holes/s)
+  await page.locator('#modalActions button').last().click()
   await click('builder')
   await page.fill('#cname', 'Test Links')
   await click('save')
   assert.equal(await page.locator('#playRanked').isVisible(), false)
   await click('courses')
   const preview = tidelineBack.holes.length && !rankedCourses.has('back')
-  assert.equal(await page.locator('#courseDots button').count(), rankedCourses.size + 1 + Number(preview))
+  assert.equal(await dots.count(), count + 1)
+  assert.ok(await page.locator('#courseMode option[value=playRanked]').isDisabled())
   assert.equal(await label('courseTitle'), 'Test Links')
   await click('next')
   await click('poster')
+  await checkRoute('tideline')
   assert.equal(await label('selectionName'), 'Tideline Links')
   await click('routing')
   await key('Escape')
+  await click('courses')
+  await key('ArrowDown')
+  await key('ArrowRight')
+  await key('Enter')
+  await checkRoute('back')
+  assert.match(await label('selectionMode'), /Back 9/)
   await page.setViewportSize({ width: 390, height: 844 })
+  await click('courses')
+  await page.locator('#courseRoutes button[value=back]').tap()
+  await checkRoute('back')
+  assert.match(await label('selectionMode'), /Back 9/)
+  await click('routing')
+  assert.match(await page.locator('#routeCard tbody tr').first().innerText(), /10.*Landing/)
+  await key('Escape')
+  await click('courses')
+  assert.equal(await page.locator('#courseRoutes [aria-current]').getAttribute('value'), 'back')
+  await page.locator('#courseRoutes button[value=full]').tap()
+  await checkRoute('full')
+  assert.match(await label('details'), /18 holes.*Par 72/)
   await click('practice')
+  await page.locator('#practiceRoutes button[value=back]').tap()
+  assert.equal(await page.locator('#choices button span').first().textContent(), '10')
+  assert.equal(await page.locator('#choices button span').last().textContent(), '18')
+  await page.locator('#choices button').nth(4).tap()
+  await checkTee('The Bellows', 14, 'PRACTICE')
+  await click('practice')
+  await page.locator('#practiceRoutes button[value=tideline]').tap()
   assert.equal(await page.locator('#choices button').count(), 9)
   await page.locator('#choices button').nth(6).tap()
-  assert.equal(await label('selectionName'), 'Breakwater')
-  await click('solo')
-  await page.locator('#game').waitFor()
-  assert.match(await label('holeStats'), /07.*PRACTICE/)
-  await click('exitGame')
-  await page.locator('#modalActions button').last().click()
+  await checkTee('Breakwater', 7, 'PRACTICE')
   assert.equal(await label('selectionName'), 'Breakwater')
   await page.goto(url + '?practice=home')
   assert.equal(await label('selectionName'), 'Home Sound')
@@ -79,7 +180,8 @@ try {
   assert.ok(await cupUp.isHidden())
   if (!preview) {
     await page.goto(url + '?course=full')
-    assert.equal(await label('selectionName'), 'Tideline 18')
+    assert.equal(await label('selectionName'), 'Tideline Links')
+    assert.match(await label('selectionMode'), /All 18/)
     await click('routing')
     assert.equal(await page.locator('#routeCard tbody tr').count(), 18)
     assert.match(await page.locator('#routeCard tfoot').innerText(), /72.*6,500/)
@@ -92,8 +194,24 @@ try {
     assert.ok(await cupUp.isVisible())
     assert.equal(await cupUp.getAttribute('aria-pressed'), 'true')
   }
+  await page.goto(url)
+  await click('builder')
+  await page.fill('#cname', 'Custom 18')
+  while (await page.locator('#holes option').count() < 18) await click('addHole')
+  await click('save')
+  await click('courses')
+  assert.equal(await dots.count(), count + 2)
+  await page.locator('#courseRoutes button').nth(1).tap()
+  await checkTee('Hole 10', 10, 'BACK 9')
+  await click('practice')
+  assert.equal(await page.locator('#choices button span').first().textContent(), '10')
+  await page.locator('#choices button').last().tap()
+  await checkTee('Hole 18', 18, 'PRACTICE')
+  await click('builder')
+  assert.equal(await page.locator('#holes option').count(), 18)
+  assert.equal(await page.inputValue('#cname'), 'Custom 18')
   assert.deepEqual(errors, [])
-  console.log('PASS golf lobby, carousel, builder save, touch practice, gameplay, return and deep link')
+  console.log('PASS all course launches, ranked and friend setup, builder, touch, practice and deep links')
 } finally {
   await browser?.close()
   await host.close()

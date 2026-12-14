@@ -177,13 +177,37 @@ function timeShot(s, h, terrain, result, rollDirection) {
 }
 // The player starts walking before the outcome is known. Keep the
 // reaction on the shared shot clock so the scorecard can't cut it off.
-function birdiePutt(shot, pin, result) {
-  if (distance(shot.from, pin) < 5) return
+function finishShot(shot, hole, result, strokes) {
+  const yards = distance(shot.from, hole.pin)
+  const left = distance(shot.to, hole.pin)
   const roll = shot.duration
+  const under = hole.par - strokes
   if (result.sunk) {
-    shot.reaction = { roll, at: roll, sunk: true }
-    shot.duration = roll + 1590
-  } else if (result.closest?.gap < 0.28 && distance(shot.to, pin) > 0.31) {
+    const kind =
+      strokes === 1 ? 'ace' : under >= 3 ? 'albatross' : under === 2 ? 'eagle' : under === 1 ? 'birdie' : null
+    if (kind) {
+      shot.reaction = { roll, at: roll, sunk: true, kind }
+      shot.duration += { birdie: 1590, eagle: 2100, albatross: 2400, ace: 2800 }[kind]
+    }
+    // Save the automatic cut for a memorable finish, not routine tap-ins.
+    if (
+      strokes === 1 ||
+      under >= 2 ||
+      (under === 1 && yards >= 5) ||
+      yards >= 10 ||
+      (!shot.putt && yards >= 3)
+    ) {
+      const label = { ace: 'Hole in one', albatross: 'Double eagle', eagle: 'Eagle', birdie: 'Birdie' }[kind]
+      const tier = { ace: 6, albatross: 5, eagle: 4, birdie: 3 }[kind] ?? 2
+      shot.highlight = {
+        label: label ?? (shot.putt ? 'Long putt' : 'Hole-out'),
+        quality: tier * 1000 + yards,
+        sunk: true,
+      }
+    }
+  } else if (!shot.putt && yards >= 75 && left <= 1.5) {
+    shot.highlight = { label: 'Pin seeker', quality: 1000 + yards - left * 50 }
+  } else if (shot.putt && under === 1 && yards >= 5 && result.closest?.gap < 0.28 && left > 0.31) {
     const at = (roll * result.closest.seconds) / result.seconds
     shot.reaction = { roll, at, sunk: false }
     shot.duration = Math.max(roll + 450, at + 1200)
@@ -242,7 +266,7 @@ export function takeShot(course, r, input) {
   const s = { from, to, air, putt, club, power, spin, address: aim, aim: direction }
   timeShot(s, h, terrain, result, rollDirection)
   if (Math.abs(to.x) > 212 || to.z > 78 || to.z < -590) penalty = true
-  if (putt && !penalty && !tree && p.strokes + 1 === h.par - 1) birdiePutt(s, h.pin, result)
+  if (!penalty && !tree) finishShot(s, h, result, p.strokes + 1)
   p.strokes = Math.min(12, p.strokes + (penalty ? 2 : 1))
   p.ball = penalty ? from : { ...to }
   p.done = sunk || p.strokes >= 12
