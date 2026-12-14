@@ -168,14 +168,29 @@ try {
   await click('solo')
   await page.locator('#game').waitFor()
   assert.match(await label('holeStats'), /14.*PRACTICE/)
-  const cupUp = page.locator('#cupUp')
+  // A touch browser can keep :hover on the selected button after a tap.
+  for (const id of ['stop', 'spin']) {
+    const button = page.locator('#' + id)
+    await button.tap()
+    assert.equal(await page.locator('.backspin [aria-pressed=true]').getAttribute('id'), id)
+    const [ink, fill] = await button.evaluate(el => {
+      const style = getComputedStyle(el)
+      return [style.color, style.backgroundColor]
+    })
+    assert.notEqual(ink, fill, id + ' label disappears after tapping')
+  }
+  await page.tap('#spin')
+  assert.equal(await page.locator('.backspin [aria-pressed=true]').count(), 0)
+  const cupUp = page.locator('[data-option=cupUp]')
   assert.ok(await cupUp.isHidden())
   for (let i = 0; i < 5; i++) await key('ArrowDown')
-  assert.equal(await cupUp.getAttribute('aria-pressed'), 'false')
-  await cupUp.tap()
-  await key('ArrowRight')
+  await click('puttingOptions')
   assert.equal(await cupUp.getAttribute('aria-pressed'), 'true')
   assert.match(await page.locator('#radar').getAttribute('aria-label'), /cup above ball/)
+  await cupUp.tap()
+  await key('ArrowRight')
+  assert.equal(await cupUp.getAttribute('aria-pressed'), 'false')
+  assert.doesNotMatch(await page.locator('#radar').getAttribute('aria-label'), /cup above ball/)
   await key('ArrowUp')
   assert.ok(await cupUp.isHidden())
   if (!preview) {
@@ -191,8 +206,9 @@ try {
     await page.locator('#game').waitFor()
     assert.match(await label('holeStats'), /10.*BACK 9/)
     for (let i = 0; i < 5; i++) await key('ArrowDown')
+    await click('puttingOptions')
     assert.ok(await cupUp.isVisible())
-    assert.equal(await cupUp.getAttribute('aria-pressed'), 'true')
+    assert.equal(await cupUp.getAttribute('aria-pressed'), 'false')
   }
   await page.goto(url)
   await click('builder')

@@ -168,7 +168,7 @@ function gulls(world) {
     })
 }
 
-export function buildCove(world, hole, terrain, grass) {
+export function buildCove(world, hole, terrain, grass, puttingLab) {
   const bay = isNarrows(hole)
   const dusk = hole.layout === 'lastlight'
   const sunOffset = { value: new T.Vector2(0.24, 0.057) }
@@ -195,7 +195,7 @@ export function buildCove(world, hole, terrain, grass) {
   }
   const chart = surfChart()
   const uniforms = { t: { value: 0 }, breeze: { value: new T.Vector2() }, ball: { value: V() } }
-  const rim = buildLand(world, hole, terrain, grass, uniforms.t)
+  const rim = buildLand(world, hole, terrain, grass, uniforms.t, puttingLab)
   if (hole.layout === 'glass') granite(world, [], chart, [], plan, uniforms.t)
   if (!terrain.plan || terrain.plan.shore)
     granite(

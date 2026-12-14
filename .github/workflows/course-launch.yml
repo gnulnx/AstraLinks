@@ -26,4 +26,5 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run build
       - run: node scripts/golf-lobby-check.mjs
+      - run: node scripts/putting-lab-check.mjs
       - run: npm run test:static

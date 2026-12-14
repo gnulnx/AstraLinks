@@ -138,6 +138,7 @@
         <dialog id="chooser" aria-labelledby="chooseTitle">
           <div class="choose-heading">
             <h2 id="chooseTitle"></h2>
+            <button id="openLab" hidden>Putting lab</button>
             <select id="courseMode" aria-label="Play mode">
               <option value="solo">Quick play</option>
             </select>
@@ -199,10 +200,7 @@
         </div>
         <div id="mapPanel">
           <canvas id="radar" width="380" height="492" aria-label="Overhead hole map"></canvas>
-          <button id="cupUp" type="button" hidden aria-pressed="false" aria-controls="radar"
-            title="Keep the cup above the ball on the putting map">
-            Cup up <span aria-hidden="true"></span>
-          </button>
+          <button id="puttingOptions" type="button" hidden aria-expanded="false" aria-controls="labPanel">HUD options</button>
         </div>
         <div class="controls">
           <div class="shot-info">

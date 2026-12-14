@@ -7,6 +7,7 @@ import { shotEffects } from './shot-effects.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
 import { inside } from './course.js'
+import { gradient } from './roll.js'
 import { createTerrain, SEA_LEVEL } from './terrain.js'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 
@@ -160,7 +161,7 @@ export function createScene(canvas) {
     materials.forEach(m=>{if(m.map && m.map!==grass)m.map.dispose();m.dispose()})
     scene.remove(world)
   }
-  function setHole(hole) {
+  function setHole(hole, puttingLab = false) {
     clearWorld(); world=new T.Group();scene.add(world);snap=true
     previousMode=undefined;addressView=0
     const terrain = createTerrain(hole)
@@ -186,7 +187,7 @@ export function createScene(canvas) {
         sun.position.set(65,50,center-210)
       }
       scene.fog.density=.00096
-      cove=buildCove(world,hole,terrain,grass)
+      cove=buildCove(world,hole,terrain,grass,puttingLab)
     } else {
       sun.position.set(-90,125,45)
       sun.color.set('#fff0d4')
@@ -197,7 +198,7 @@ export function createScene(canvas) {
     ballMesh.visible=true
     ballMesh.material.emissive.set('#000000')
     ballShadow.scale.setScalar(1)
-    addMarkers(hole)
+    addMarkers(hole, puttingLab)
   }
   function buildLinks(hole,terrain) {
     if (!treeMaterials.length) {
@@ -374,7 +375,7 @@ export function createScene(canvas) {
     }
     addMesh(world,geometry(blades,bladeIndices,bladeColors),new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}))
   }
-  function addMarkers(hole) {
+  function addMarkers(hole, puttingLab) {
     const {tee,pin}=hole
     // Lacquered tee blocks and a striped flagstick frame each end of the hole.
     if(!cove)teePlaque(world,hole,height)
@@ -387,7 +388,12 @@ export function createScene(canvas) {
     }
     const py=height(pin.x,pin.z)
     const cup=addMesh(world,new T.CircleGeometry(.28,32),new T.MeshBasicMaterial({color:'#243123'}),pin.x,py+.032,pin.z)
-    cup.rotation.x=-Math.PI/2
+    if (puttingLab) {
+      // The lip follows the green while the flagstick remains plumb.
+      const slope = gradient(height, pin.x, pin.z)
+      cup.quaternion.setFromUnitVectors(V(0,0,1), V(-slope.x,1,-slope.z).normalize())
+      cup.position.y = py + .009
+    } else cup.rotation.x=-Math.PI/2
     pinGroup=new T.Group()
     pinGroup.position.set(pin.x,py,pin.z)
     world.add(pinGroup)
@@ -431,7 +437,7 @@ export function createScene(canvas) {
     desired.set(x, foreground + 48 - 29 * descent, z)
     look.y = height(look.x, look.z) + 0.6
   }
-  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, club=2, swingState, elapsed=-1 }) {
+  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, lowView=false, club=2, swingState, elapsed=-1 }) {
     if(!world || !ball)return
     const width=canvas.clientWidth || 800,heightPx=canvas.clientHeight || 500
     if(canvas.width!==Math.floor(width*renderer.getPixelRatio()) || canvas.height!==Math.floor(heightPx*renderer.getPixelRatio()))renderer.setSize(width,heightPx,false)
@@ -507,8 +513,35 @@ export function createScene(canvas) {
       look.lerp(V(origin.x,ground+targetY,origin.z),view)
       fov=T.MathUtils.lerp(fov,(putt?43:39)+portrait*8,view)
     }
-    if (flight && shot) {
-      fov = highlightCamera(desired,look,camera.aspect,height,ballMesh.position,shot,elapsed,replay) ?? fov
+    // Keep the normal celebration camera and golfer when a putt drops.
+    const highlight = flight && shot
+      ? highlightCamera(desired,look,camera.aspect,height,ballMesh.position,shot,elapsed,replay)
+      : undefined
+    if (highlight !== undefined) fov = highlight
+    else if (lowView && putt) {
+      // Sight down the ball-to-cup axis with a level horizon. Keep the eye
+      // still when adjusting aim, so the ground is a stable reference.
+      const pin = pinGroup.position
+      const length = Math.hypot(pin.x-origin.x, pin.z-origin.z)
+      if (length > .01 && ((pin.x-origin.x)*dx + (pin.z-origin.z)*dz) > .5 * length) {
+        const ux = (pin.x-origin.x)/length, uz = (pin.z-origin.z)/length
+        const back = 4.2
+        const x = origin.x - ux*back, z = origin.z - uz*back
+        const eye = Math.max(ground+1.12, height(x,z)+.78)
+        desired.set(x,eye,z)
+        look.set(origin.x,eye-.53,origin.z)
+        fov = 36 + 12 * (1-smooth(camera.aspect,.5,1.35))
+        // Pan only if the rolling ball approaches the edge of the frame.
+        if (flight) {
+          const along = (ball.x-x)*ux + (ball.z-z)*uz
+          const side = (ball.z-z)*ux - (ball.x-x)*uz
+          const room = .72 * along * camera.aspect * Math.tan(fov * Math.PI / 360)
+          const pan = (side - clamp(side,-room,room)) * back / Math.max(back,along)
+          look.x -= pan * uz
+          look.z += pan * ux
+        }
+        golfer.body.visible = golferShadow.visible = false
+      }
     }
     // Leave room for the swing bar on short landscape screens.
     if (mode === 'aim' && width > heightPx)

@@ -279,6 +279,7 @@ export function clubhouse(library, onSelect) {
   function open(isPractice) {
     practice = isPractice
     mode.value = 'solo'
+    $('openLab').hidden = !practice
     mode.hidden = practice || mode.options.length === 1
     index = selectedIndex()
     $('chooseTitle').textContent = practice ? 'Practice' : 'Courses'

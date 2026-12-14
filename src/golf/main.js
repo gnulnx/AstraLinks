@@ -24,6 +24,8 @@ import {
   windAt,
 } from './round.js'
 import { makeEditor, library } from './editor.js'
+import './putting-lab.css'
+import { puttingHud } from './putting-lab.js'
 import { yardageMap } from './map.js'
 import { PROTOCOL_VERSION } from '../protocol.js'
 
@@ -73,26 +75,15 @@ let socket = null,
 let dialogKey = '',
   audioContext
 const chart = yardageMap($('radar'))
-const orientation = $('cupUp')
-const orientationKey = 'astralinks.putting.cupUp'
-let cupUp = false
-try {
-  cupUp = localStorage.getItem(orientationKey) === 'true'
-} catch {}
-orientation.setAttribute('aria-pressed', String(cupUp))
-orientation.onclick = (event) => {
-  cupUp = !cupUp
-  orientation.setAttribute('aria-pressed', String(cupUp))
-  try {
-    localStorage.setItem(orientationKey, String(cupUp))
-  } catch {}
+let lab = null, reading = false
+const hud = puttingHud(() => {
+  chart.setAids(reading ? hud.settings : null)
   readout()
-  // After a pointer click, Space should still swing. Keyboard users keep focus on the toggle.
-  if (event.detail && ownTurn()) $('swing').focus({ preventScroll: true })
-}
+})
 const display = roundDisplay($('game'), $('fullscreen'))
 const bag = clubPicker($('club'), $('clubList'), clubs, chooseClub)
 function chooseClub(index) {
+  if (lab) return
   club = index
   if (club === 5) spin = 'none'
   updateControls()
@@ -192,6 +183,10 @@ modal.oncancel = (e) => {
 }
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
+  hud.exit()
+  lab = null
+  reading = false
+  chart.setAids(null)
   tv.clear()
   stopFlyover()
   const ws = socket
@@ -298,20 +293,20 @@ const canPreview = () =>
   !tv.active && !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
 const ownTurn = () => canPreview() && flyoverStart === null && (!socket || seat === round.active)
 function updateControls() {
-  orientation.hidden = flight ? !flight.shot.putt : club !== 5
-  orientation.disabled = !canPreview() || Boolean(swingState)
+  hud.controls(club === 5 && Boolean(round), !ownTurn() || Boolean(swingState))
   $('game').classList.toggle('scouting', Boolean(round && flyoverStart !== null))
   $('game').classList.toggle('tracking', Boolean(round && flight))
   const canSwing = ownTurn()
   $('swing').disabled = !canSwing
   for (const id of ['club', 'left', 'right']) $(id).disabled = !canSwing || Boolean(swingState)
+  if (lab) $('club').disabled = true
   for (const id of ['stop', 'spin']) {
     $(id).disabled = $('club').disabled || club === 5
     $(id).setAttribute('aria-pressed', String(spin === id))
   }
   if ($('club').disabled) bag.close()
   const flyoverButton = $('flyover')
-  flyoverButton.disabled = !canPreview() || Boolean(swingState)
+  flyoverButton.disabled = Boolean(lab) || !canPreview() || Boolean(swingState)
   flyoverButton.querySelector('span').textContent = flyoverStart === null ? 'Fly over hole' : 'End flyover'
 }
 function stopFlyover() {
@@ -321,7 +316,7 @@ function stopFlyover() {
   if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({ preventScroll: true })
 }
 function aimChange(degrees) {
-  aim += (degrees * Math.PI) / 180
+  aim += (degrees * (club === 5 && hud.settings.fine ? 0.5 : 1) * Math.PI) / 180
   readout()
 }
 function updateSwing(position = CENTER, shownPower = suggestedPower) {
@@ -360,8 +355,9 @@ function suggestPower() {
   $('powerTarget').style.left = (CENTER + (1 - CENTER) * suggestedPower) * 100 + '%'
 }
 function readout() {
-  const degrees = Math.round(((aim - bearing(player().ball, hole().pin)) * 180) / Math.PI)
-  $('angle').value = ((degrees + 540) % 360) - 180 + '°'
+  const degrees = (aim - bearing(player().ball, hole().pin)) * 180 / Math.PI
+  const rounded = club === 5 ? Math.round(degrees * 2) / 2 : Math.round(degrees)
+  $('angle').value = (((rounded % 360) + 540) % 360) - 180 + '°'
   const wind = windAt(round)
   const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']
   const direction = compass[(Math.round((wind.heading * 4) / Math.PI) + 8) % 8]
@@ -374,11 +370,24 @@ function readout() {
     ranges[5] *= puttScale.maximum
     bag.select(club, ranges)
     const yards = ranges[club]
-    chart.aim(h, ball, aim, yards, club === 5, cupUp)
+    const orient = hud.settings.cupUp
+    const onGreen = club === 5 && lie(h, ball) === 'Green'
+    if (reading !== onGreen) {
+      reading = onGreen
+      chart.setAids(reading ? hud.settings : null)
+      $('game').classList.toggle('putting-read', reading)
+      $('greenRead').hidden = !reading
+    }
+    if (reading) {
+      hud.show(h, ball, aim, (x, z) => scene.elevationAt({ x, z }), player().strokes + 1)
+      if (hud.settings.feet) $('clubRange').textContent = Math.round(yards * 3) + ' ft'
+    }
+    chart.aim(h, ball, aim, yards, club === 5, orient)
     $('radar').setAttribute(
       'aria-label',
       club === 5
-        ? 'Green with downhill arrows and straight putt line' + (cupUp ? ', cup above ball' : '')
+        ? 'Green with ' + (reading && !hud.settings.arrows ? '' : 'downhill arrows and ') +
+          'straight putt line' + (orient ? ', cup above ball' : '')
         : 'Full ' + clubs[club].name + ' line, ' + Math.round(yards) + ' yards without wind',
     )
   }
@@ -390,7 +399,7 @@ function refresh(reset = true) {
     d = distance(p.ball, h.pin)
   if (loadedHole !== round.hole) {
     stopFlyover()
-    scene.setHole(h)
+    scene.setHole(h, Boolean(lab))
     loadedHole = round.hole
   }
   if (!canPreview()) stopFlyover()
@@ -590,10 +599,16 @@ function animate(now) {
   if (flight) {
     fraction = playbackFraction(shot, elapsed)
     ball = sampleShot(shot, fraction)
-    chart.follow(hole(), shot, ball, cupUp)
+    chart.follow(hole(), shot, ball, hud.settings.cupUp)
     direction = flight.shot.aim
     mode = 'flight'
-    if (fraction >= 1) {
+    if (fraction >= 1 && lab && elapsed >= shot.duration + 650) {
+      flight = null
+      restartPutt(round)
+      frame = requestAnimationFrame(animate)
+      return
+    }
+    if (fraction >= 1 && !lab) {
       // The finish is local to the viewer. Never hold a network turn open.
       const sunset =
         !socket &&
@@ -628,8 +643,10 @@ function animate(now) {
       flyover = Math.max(0, progress)
     }
   }
+  if (reading && !flight) chart.animate(now)
   scene.render(ball, direction, now / 1000, {
     mode,
+    lowView: reading && hud.low && mode !== 'flyover' && mode !== 'sunset',
     wind: windAt(round),
     flyover,
     shot: mode === 'sunset' ? null : shot,
@@ -650,14 +667,15 @@ $('help').onclick = () =>
     'SHOT CONTROLS',
     'How to play',
     para(
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up below the map to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
+      lab ? 'Pick a start and switch HUD options on or off. Low view looks straight down the green from behind the ball. Grade is positive uphill. Arrows point downhill. The white line goes to the cup and gold shows your aim. Use left and right to aim, then tap three times to start, choose pace and strike. The ball returns to the same spot after each putt. Reset clears your aim and tally.' :
+      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
     ),
     [
       [
         'Back to round',
         () => {
           closeDialog()
-          sync()
+          if (!lab) sync()
         },
       ],
     ],
@@ -790,7 +808,16 @@ function startSolo(game, previous) {
 }
 $('left').onclick = () => aimChange(-1)
 $('right').onclick = () => aimChange(1)
-$('swing').onclick = swing
+const swingButton = $('swing')
+swingButton.onpointerdown = (event) => {
+  if (event.isPrimary && event.button === 0 && !swingButton.disabled) swing()
+}
+// Pointer clicks arrive on release. Only accept clicks without a pointer
+// here, so keyboard and assistive activation still work.
+swingButton.onclick = (event) => {
+  if (!event.pointerType && event.detail === 0) swing()
+}
+swingButton.oncontextmenu = (event) => event.preventDefault()
 $('flyover').onclick = () => {
   if (flyoverStart !== null) {
     stopFlyover()
@@ -800,6 +827,7 @@ $('flyover').onclick = () => {
   }
 }
 function confirmExit() {
+  if (lab) return leave()
   const number = String(holeNumber(course, round.hole)).padStart(2, '0')
   const label = ranked?.id === 'daily' ? 'Daily Hole' : 'Hole ' + number
   dialog('exit', label + '  /  ' + hole().name, 'Return to clubhouse?', para(exitText()), [
@@ -859,7 +887,8 @@ document.addEventListener('keydown', (e) => {
   if (
     e.code === 'Space' &&
     active?.id !== 'flyover' &&
-    active !== orientation &&
+    active !== $('puttingOptions') &&
+    !active?.closest('#labPanel') &&
     !['SELECT', 'INPUT'].includes(active?.tagName)
   ) {
     e.preventDefault()
@@ -991,9 +1020,28 @@ function connect(token = storedToken(), privateJoin = null) {
     )
   }
 }
+function restartPutt(previous) {
+  const lastAim = aim
+  round = lab.begin(previous)
+  refresh()
+  if (previous) {
+    aim = lastAim
+    readout()
+  }
+}
+function openLab(start) {
+  $('chooser').close()
+  if (!playingSurface()) return
+  lab = hud.enterLab(restartPutt, start)
+  course = lab.course
+  loadedHole = -1
+  restartPutt()
+}
+$('openLab').onclick = () => openLab()
 if (lanEnabled) $('lan').onclick = online.open
 if (!(lanEnabled && online.restore())) {
   if (lanEnabled && (params.has('lan') || storedToken())) connect()
+  else if (params.has('putting')) openLab(params.get('start'))
   else if (boardsEnabled && params.has('daily')) {
     const date = params.get('daily')
     if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) && date < dailyHole().date) {

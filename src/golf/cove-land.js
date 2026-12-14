@@ -5,7 +5,7 @@ import { grain } from './cove-water.js'
 
 // Sample the putting surface and the cliff cap along exactly the same rim.
 // Densify the rows around sharp corners instead of rounding off the inlets.
-export function buildLand(world, hole, terrain, grass, clock) {
+export function buildLand(world, hole, terrain, grass, clock, puttingLab = false) {
   const {
     height,
     greenRadius,
@@ -54,6 +54,7 @@ export function buildLand(world, hole, terrain, grass, clock) {
   const ground = geometry(pos, faces)
   ground.setAttribute('cut', new T.Float32BufferAttribute(cut, 4))
   const grassMat = new T.ShaderMaterial({
+    defines: puttingLab ? { PUTTING_LAB: 1 } : {},
     uniforms: {
       clock,
       hayfield: { value: hole.layout === 'hayfield' },
@@ -103,6 +104,13 @@ export function buildLand(world, hole, terrain, grass, clock) {
         float green=insideCut(mask.z);
         float pass=sin(q.x*1.4-q.y*.72+.54*sin(q.y*.48));
         vec3 turf=vec3(.51,.676,.27)+.026*smoothstep(-.15,.15,pass);
+        #ifdef PUTTING_LAB
+          // Straight, perpendicular mower passes on the real surface. A fixed
+          // world axis keeps the cuts stable as the player moves around the cup.
+          vec2 mow = mat2(.8660254,-.5,.5,.8660254) * q;
+          vec2 stripe = smoothstep(vec2(-.13),vec2(.13),sin(mow*2.25));
+          turf = vec3(.481,.635,.258) + .059*stripe.x + .038*stripe.y;
+        #endif
         col=mix(col,turf,green);
         float sand=insideCut(mask.w);
         col=mix(col,vec3(.34,.31,.13),insideCut(mask.w/1.072));
