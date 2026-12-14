@@ -549,6 +549,10 @@ th {
 [data-phase='idle'] #swingNeedle, [data-phase='strike'] #powerTarget { visibility: hidden; }
 #swingHint { font-size: 13px; line-height: 1; display: block; color: #ece1c5; }
 #game #swing {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   height: 50px;
   background: linear-gradient(120deg, #ffdf91, #f4ba61);
   color: #12372d;

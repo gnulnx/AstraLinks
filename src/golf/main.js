@@ -808,7 +808,16 @@ function startSolo(game, previous) {
 }
 $('left').onclick = () => aimChange(-1)
 $('right').onclick = () => aimChange(1)
-$('swing').onclick = swing
+const swingButton = $('swing')
+swingButton.onpointerdown = (event) => {
+  if (event.isPrimary && event.button === 0 && !swingButton.disabled) swing()
+}
+// Pointer clicks arrive on release. Only accept clicks without a pointer
+// here, so keyboard and assistive activation still work.
+swingButton.onclick = (event) => {
+  if (!event.pointerType && event.detail === 0) swing()
+}
+swingButton.oncontextmenu = (event) => event.preventDefault()
 $('flyover').onclick = () => {
   if (flyoverStart !== null) {
     stopFlyover()

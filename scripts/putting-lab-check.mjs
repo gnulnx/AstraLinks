@@ -123,6 +123,7 @@ try {
   round.players[0].ball = starts[4].ball
   round.players[0].strokes = 3
   await page.evaluate(save => localStorage.setItem('astralinks.solo.v1', JSON.stringify(save)), { course, round })
+  await page.clock.install()
   await page.goto(url + '/')
   await tap('resume')
   await page.waitForSelector('#greenRead')
@@ -138,8 +139,32 @@ try {
   await page.keyboard.press('ArrowDown')
   assert.ok(await page.isVisible('#greenRead'))
   assert.ok(await page.isHidden('#labBreak'))
+  // Separate real touch starts from releases. Holding the second press until
+  // the green line and lifting must not strike the ball.
+  const box = await page.locator('#swing').boundingBox()
+  const finger = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  const cdp = await page.context().newCDPSession(page)
+  const down = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [finger] })
+  const up = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  const phase = () => page.getAttribute('#swingMeter', 'data-phase')
+  await page.clock.pauseAt(new Date(Date.now() + 1500))
+  await down()
+  assert.equal(await phase(), 'power')
+  await up()
+  assert.equal(await phase(), 'power')
+  await page.clock.fastForward(675)
+  await down()
+  assert.equal(await phase(), 'strike')
+  await page.clock.fastForward(530)
+  await up()
+  await page.clock.fastForward(100)
+  assert.equal(await phase(), 'strike')
+  await down()
+  await page.clock.fastForward(100)
+  assert.ok(await page.isDisabled('#swing'), 'third press should launch before release')
+  await up()
   assert.deepEqual(errors, [])
-  console.log('PASS six starts, map overlays, individual switches, low view, saved HUD, make, miss, reset and clean exit')
+  console.log('PASS six starts, map overlays, individual switches, low view, saved HUD, make, miss, reset, clean exit and press-only touch swings')
 } finally {
   await browser.close()
   await host.close()
