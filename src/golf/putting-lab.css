@@ -1,0 +1,151 @@
+#chooser #openLab {
+  background: var(--honey);
+  color: var(--night);
+  font: 700 16px 'Barlow Condensed', sans-serif;
+  padding: 7px 10px;
+}
+#game.putting-lab :is(.holehud, .shot-info > :not(#greenRead), .chevron),
+#game.putting-lab.tracking :is(#labPanel, #labFeedback) {
+  display: none;
+}
+#game.putting-lab #club { opacity: 1; cursor: default; }
+#labPanel, #labFeedback {
+  position: absolute;
+  background: var(--panel);
+  border: 1px solid var(--brass);
+  box-shadow: 0 5px 18px #0e221f45, inset 0 0 0 3px var(--enamel), inset 0 0 0 4px var(--rule);
+}
+#labPanel {
+  left: 20px;
+  top: 18px;
+  padding: 16px;
+  width: 240px;
+  max-height: calc(100% - 36px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+}
+#labPanel h2 { font-size: 28px; margin: 4px 0 14px; letter-spacing: -.04em; }
+#labPanel b { float: right; }
+.spot-row, .lab-actions, .lab-presets { display: flex; align-items: center; gap: 6px; }
+#spot {
+  min-width: 0;
+  flex: 1;
+  background: var(--cream);
+  border: 0;
+  padding: 0 4px;
+  border-radius: 1px;
+  height: 36px;
+  color: var(--enamel);
+  font: 700 17px 'Barlow Condensed', sans-serif;
+}
+#game #labReset { font-size: 24px; width: 34px; height: 36px; border: 1px solid var(--rule); }
+.lab-actions { margin-top: 8px; }
+#game .lab-actions button {
+  flex: 1;
+  padding: 7px 0;
+  font-size: 15px;
+  border: 1px solid var(--rule);
+}
+#game .lab-actions button[aria-pressed=true], #game .lab-actions button[aria-expanded=true] {
+  background: var(--brass);
+  color: var(--enamel);
+}
+#labOptions { overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.lab-presets { margin: 14px 0 6px; justify-content: space-between; }
+#game .lab-presets button { font-size: 14px; color: var(--brass); padding: 4px; }
+#game #labSwitches button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  height: 31px;
+  font-size: 15px;
+  font-weight: 600;
+}
+#labSwitches button::after {
+  content: '';
+  width: 30px;
+  height: 16px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  background: radial-gradient(circle at 8px center, var(--cream) 5px, transparent 6px) #102923;
+}
+#labSwitches button[aria-pressed=true]::after {
+  background: radial-gradient(circle at calc(100% - 8px) center, var(--enamel) 5px, transparent 6px) var(--brass);
+}
+#game #labSwitches [data-option=arrows] { border-top: 1px solid var(--rule); margin-top: 6px; }
+#labPanel p { font-size: 14px; color: #dccfae; margin: 10px 0 0; }
+#game.putting-lab .shot-info { display: block; }
+#greenRead, #greenRead > div { display: flex; align-items: center; justify-content: space-around; flex: 1; }
+#greenRead > div + div { border-left: 1px solid var(--rule); }
+#greenRead #labOffset { flex: .45; }
+#greenRead span { text-align: center; }
+#greenRead strong { font: 600 21px 'Barlow Condensed', sans-serif; font-variant-numeric: tabular-nums; }
+#labBreak strong { color: #b5ecce; }
+#labFeedback {
+  left: 50%; top: 18px; transform: translateX(-50%);
+  font-weight: 600;
+  padding: 10px 16px;
+  white-space: nowrap;
+}
+#game.putting-lab #mapPanel { width: clamp(180px, 18vw, 250px); }
+@media (min-width: 721px) {
+  #labPanel:has(#labOptions:not([hidden])) { max-height: calc(100% - 186px); }
+  #game.putting-lab #mapPanel { max-width: calc((100svh - 360px) * .77); min-width: 125px; }
+}
+@media (max-width: 950px), (max-height: 805px) {
+  #labPanel { width: 216px; left: 10px; top: 10px; padding: 12px; }
+  #labPanel h2 { font-size: 24px; margin-bottom: 8px; }
+  #game #labSwitches button { height: 30px; }
+  #game #greenRead small { font-size: 10px; letter-spacing: .06em; }
+  #greenRead strong { font-size: 17px; }
+}
+@media (max-width: 720px) {
+  #labPanel { width: min(218px, 54vw); padding: 10px; top: 8px; left: 8px; }
+  #labPanel h2 { font-size: 22px; }
+  #spot { font-size: 15px; }
+  #game .lab-actions button { font-size: 13px; }
+  #game.putting-lab #mapPanel { width: min(37vw, 164px); }
+  #labFeedback { left: 8px; transform: none; top: 157px; padding: 6px 11px; font-size: 14px; }
+  #game #labSwitches button { height: 32px; font-size: 14px; }
+}
+@media (max-width: 590px) {
+  #greenRead { display: grid; grid-template-columns: 3fr 1.1fr; gap: 6px 0; }
+  #greenRead #labBreak { grid-row: 2; grid-column: 1/-1; border-left: 0; }
+  #labOffset { grid-column: 2; grid-row: 1; }
+  #game #greenRead small { font-size: 9px; }
+}
+@media (max-width: 380px) {
+  #game.putting-lab .gameTop button { min-width: 27px; }
+  #game.putting-lab #exitGame { font-size: 12px; padding: 0 4px; }
+  #labPanel h2 { font-size: 19px; }
+  #game #labReset { width: 26px; }
+  #spot { font-size: 14px; }
+  #game .lab-actions button { font-size: 12px; }
+  #greenRead strong { font-size: 15px; }
+}
+@media (max-height: 540px) {
+  #labPanel:has(#labOptions:not([hidden])) { max-height: calc(100% - 124px); }
+  #labPanel:has(#labOptions:not([hidden])) > :is(h2, small) { display: none; }
+  #game.putting-lab #mapPanel { width: min(31svh, 136px); min-width: 0; }
+  #labFeedback { top: auto; bottom: 114px; font-size: 14px; }
+}
+#game.lab-original #greenRead { display: none; }
+#game.lab-original .shot-info { display: flex; }
+#game.lab-original .shot-info > :is(#shotStats, #elevation) { display: block; }
+#game.lab-original #mapPanel { width: clamp(152px, 15vw, 210px); }
+@media (max-width: 720px) {
+  #game.lab-original #mapPanel { width: clamp(101px, 27vw, 142px); }
+  #labPanel { max-height: calc(100% - 225px); }
+  #labOptions { scrollbar-color: var(--brass) transparent; }
+}
+@media (max-height: 540px) {
+  #game.lab-original #mapPanel { width: min(110px, 33svh); }
+  #labPanel { max-height: calc(100% - 20px); }
+  #game #labSwitches button { height: 28px; }
+}
+@media (max-width: 355px) {
+  #labPanel { padding: 8px; }
+  #spot { padding: 0; font-size: 13px; }
+}

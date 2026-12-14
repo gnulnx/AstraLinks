@@ -1,3 +1,4 @@
+import { contours } from './green-contours.js'
 import { gradient } from './roll.js'
 import { createTerrain } from './terrain.js'
 import { isCoastal } from './cove.js'
@@ -207,6 +208,7 @@ export function yardageMap(canvas) {
     gold = '#ffce66',
     ivory = '#fff7db'
   let hole, view, putting, start, target, trail, shot, range, cupUp = false
+  let aids = null, flow = [], nextPaint = 0
   const X = (p) => cupUp ? view.x(p) : p.x * view.scale + view.ox
   const Z = (p) => cupUp ? view.y(p) : p.z * view.scale + view.oz
   function courseView(ball, extra) {
@@ -229,33 +231,46 @@ export function yardageMap(canvas) {
     paper.width = view.size ?? w
     paper.height = view.size ?? h
     drawMap(paper, hole, null, false, view)
+    flow = []
     if (!putting) return
     const c = paper.getContext('2d'),
       { scale } = view,
       { height } = createTerrain(hole)
+    const green = (x, z) => lie(hole, { x, z }) === 'Green'
+    if (aids?.contours) contours(c, view, green, height, hole.pin)
+    if (aids && !aids.arrows) return
     for (let j = 12; j < paper.height; j += 19)
       for (let i = 11; i < paper.width; i += 19) {
         const x = (i - view.ox) / scale,
           z = (j - view.oz) / scale
-        if (lie(hole, { x, z }) !== 'Green') continue
+        if (!green(x, z)) continue
         const g = gradient(height, x, z),
           s = Math.hypot(g.x, g.z)
         if (s < 0.008) continue
-        c.save()
-        c.translate(i, j)
-        c.rotate(Math.atan2(-g.z, -g.x))
-        const len = Math.min(7, 2 + s * 51)
-        c.strokeStyle = '#285437aa'
-        c.lineWidth = 1.35
-        c.beginPath()
-        c.moveTo(-len, 0)
-        c.lineTo(len, 0)
-        c.moveTo(len - 3, -2.5)
-        c.lineTo(len, 0)
-        c.lineTo(len - 3, 2.5)
-        c.stroke()
-        c.restore()
+        const len = Math.min(7, (aids?.contrast ? 3 : 2) + s * 51)
+        const angle = Math.atan2(-g.z, -g.x)
+        const color = aids?.contrast ? 'rgba(9,63,50,' + Math.min(1, .35 + s * 9) + ')' : '#285437aa'
+        const width = aids?.contrast ? Math.min(2.1, 1 + 12 * s) : 1.35
+        if (aids?.motion) flow.push({ i, j, len, angle, color, width, speed: .28 + 9 * s })
+        else arrow(c, i, j, angle, len, color, width)
       }
+  }
+  function arrow(c, x, y, angle, len, color, width, travel = 0) {
+    c.save()
+    c.translate(x, y)
+    c.rotate(angle)
+    c.translate(travel, 0)
+    c.strokeStyle = color
+    c.lineWidth = width
+    c.lineCap = 'round'
+    c.beginPath()
+    c.moveTo(-len, 0)
+    c.lineTo(len, 0)
+    c.moveTo(len - 3, -2.5)
+    c.lineTo(len, 0)
+    c.lineTo(len - 3, 2.5)
+    c.stroke()
+    c.restore()
   }
   function outside(p) {
     return X(p) < 9 || X(p) > w - 9 || Z(p) < 10 || Z(p) > h - 10
@@ -269,14 +284,39 @@ export function yardageMap(canvas) {
     ctx.fill()
     ctx.stroke()
   }
-  function paint(ball) {
+  function paint(ball, now = performance.now()) {
     ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0)
     // Rotate the terrain and downhill arrows together. Draw the flag and yardage upright.
     ctx.save()
     ctx.translate(w / 2, h / 2)
     ctx.rotate(view.rotation ?? 0)
-    ctx.drawImage(paper, -paper.width / 2, -paper.height / 2)
+    ctx.translate(-paper.width / 2, -paper.height / 2)
+    ctx.drawImage(paper, 0, 0)
+    for (const { i, j, len, angle, color, width, speed } of flow) {
+      const t = (now * .001 * speed + i * .017 + j * .019) % 1
+      ctx.globalAlpha = Math.min(1, 7 * t, 7 * (1 - t))
+      arrow(ctx, i, j, angle, len, color, width, (t - .5) * 10)
+    }
     ctx.restore()
+    if (aids?.line) {
+      ctx.beginPath()
+      ctx.moveTo(X(start), Z(start))
+      ctx.lineTo(X(hole.pin), Z(hole.pin))
+      // Mark the same thirds used by the break read, even at dead-center aim.
+      const dx = X(hole.pin) - X(start), dz = Z(hole.pin) - Z(start)
+      const unit = 7 / Math.max(1, Math.hypot(dx, dz))
+      for (const t of [1 / 3, 2 / 3]) {
+        const x = X(start) + t * dx, z = Z(start) + t * dz
+        ctx.moveTo(x - dz * unit, z + dx * unit)
+        ctx.lineTo(x + dz * unit, z - dx * unit)
+      }
+      ctx.strokeStyle = '#117b79'
+      ctx.lineWidth = 6
+      ctx.stroke()
+      ctx.strokeStyle = 'white'
+      ctx.lineWidth = 2.5
+      ctx.stroke()
+    }
     ctx.lineCap = 'round'
     ctx.beginPath()
     ctx.moveTo(X(start), Z(start))
@@ -317,7 +357,9 @@ export function yardageMap(canvas) {
     spot(ball, 5, 'white')
     // Leave the course clear at the top and bottom of the frame.
     const yards = shot ? distance(start, ball) : range
-    const text = (yards < 10 ? yards.toFixed(1) : Math.round(yards)) + ' YD'
+    const units = aids?.feet ? Math.round(yards * 3) + ' FT' :
+      (yards < 10 ? yards.toFixed(1) : Math.round(yards)) + ' YD'
+    const text = aids && !shot ? 'MAX ' + units : units
     ctx.font = 'bold 13px monospace'
     ctx.fillStyle = ink
     ctx.fillRect(4, h - 22, ctx.measureText(text).width + 14, 19)
@@ -325,6 +367,16 @@ export function yardageMap(canvas) {
     ctx.fillText(text, 11, h - 8)
   }
   return {
+    setAids(options) {
+      aids = options
+      view = null
+      flow = []
+    },
+    animate(now) {
+      if (!flow.length || shot || now < nextPaint) return
+      nextPaint = now + 40
+      paint(start, now)
+    },
     aim(holeData, ball, angle, yards, isPutt, orient = false) {
       const newLie = !start || start.x !== ball.x || start.z !== ball.z
       const align = isPutt && orient
