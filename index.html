@@ -167,12 +167,13 @@
           <button id="help" title="How to play" aria-label="How to play">?</button>
           <button id="exitGame">Clubhouse</button>
         </div>
-        <canvas
-          id="radar"
-          width="380"
-          height="492"
-          aria-label="Overhead hole map"
-        ></canvas>
+        <div id="mapPanel">
+          <canvas id="radar" width="380" height="492" aria-label="Overhead hole map"></canvas>
+          <button id="cupUp" type="button" hidden aria-pressed="false" aria-controls="radar"
+            title="Keep the cup above the ball on the putting map">
+            Cup up <span aria-hidden="true"></span>
+          </button>
+        </div>
         <div class="controls">
           <div class="shot-info">
             <small id="ownership"></small><strong id="shotStats"></strong>

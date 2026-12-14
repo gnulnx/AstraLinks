@@ -1,7 +1,7 @@
 import { gradient } from './roll.js'
 import { createTerrain } from './terrain.js'
 import { isCoastal } from './cove.js'
-import { coastline, distance, lie } from './course.js'
+import { bearing, coastline, distance, lie } from './course.js'
 
 // The editor and the player's yardage map use the same world-to-paper transform.
 export function drawMap(canvas, h, ball = null, full = false, view = null) {
@@ -174,20 +174,42 @@ export function drawMap(canvas, h, ball = null, full = false, view = null) {
   })
 }
 
-// The chart is fixed in world space while a shot plays. Only the line and
-// marker move, so an airborne ball never triggers a terrain scan per frame.
+// Lock the axis to the lie, independent of the player's aim. A square crop
+// covering the diagonal lets the terrain and arrows rotate without bare corners.
+export function cupUpView(ball, pin, w, h, rolling) {
+  const rotation = -bearing(ball, pin)
+  const cos = Math.cos(rotation), sin = Math.sin(rotation)
+  const cx = (ball.x + pin.x) / 2, cz = (ball.z + pin.z) / 2
+  const across = (p) => cos * (p.x - cx) - sin * (p.z - cz)
+  const down = (p) => sin * (p.x - cx) + cos * (p.z - cz)
+  let scale = (h - 66) / Math.max(0.01, distance(ball, pin))
+  // Leave extra space if a long putt rolls past the cup. Never turn the
+  // green around mid-roll, even if the ball crosses to the opposite side.
+  if (rolling) {
+    scale = Math.min(scale, (w / 2 - 24) / Math.abs(across(rolling)), (h / 2 - 28) / Math.abs(down(rolling)))
+  }
+  const size = Math.ceil(Math.hypot(w, h)) + 2
+  return {
+    rotation, size, scale,
+    ox: size / 2 - cx * scale,
+    oz: size / 2 - cz * scale,
+    x: (p) => w / 2 + across(p) * scale,
+    y: (p) => h / 2 + down(p) * scale,
+  }
+}
+
+// Cache the terrain and arrows between changes of lie or view.
 export function yardageMap(canvas) {
   const ctx = canvas.getContext('2d')
   const paper = document.createElement('canvas')
-  const w = (paper.width = 190),
-    h = (paper.height = 246)
+  const w = 190, h = 246
   const ink = '#112f29',
     gold = '#ffce66',
     ivory = '#fff7db'
-  let hole, view, putting, start, target, trail, shot, range
-  const X = (p) => p.x * view.scale + view.ox
-  const Z = (p) => p.z * view.scale + view.oz
-  function fit(ball, extra) {
+  let hole, view, putting, start, target, trail, shot, range, cupUp = false
+  const X = (p) => cupUp ? view.x(p) : p.x * view.scale + view.ox
+  const Z = (p) => cupUp ? view.y(p) : p.z * view.scale + view.oz
+  function courseView(ball, extra) {
     const pts = putting
       ? [hole.pin, ball]
       : [hole.tee, hole.pin, ...hole.fairway, ...hole.trees, ...hole.bunkers, ball]
@@ -200,13 +222,19 @@ export function yardageMap(canvas) {
       b = Math.max(...zs)
     const pad = putting ? Math.min(4, Math.max(.8, distance(ball,hole.pin))) : 16
     const scale = Math.min((w - 24) / (r - l + pad * 2), (h - 38) / (b - t + pad * 2))
-    view = { scale, ox: w / 2 - ((r + l) * scale) / 2, oz: h / 2 - ((b + t) * scale) / 2 }
+    return { scale, ox: w / 2 - ((r + l) * scale) / 2, oz: h / 2 - ((b + t) * scale) / 2 }
+  }
+  function fit(ball, extra) {
+    view = cupUp ? cupUpView(ball, hole.pin, w, h, shot ? extra : null) : courseView(ball, extra)
+    paper.width = view.size ?? w
+    paper.height = view.size ?? h
     drawMap(paper, hole, null, false, view)
     if (!putting) return
     const c = paper.getContext('2d'),
+      { scale } = view,
       { height } = createTerrain(hole)
-    for (let j = 12; j < h; j += 19)
-      for (let i = 11; i < w; i += 19) {
+    for (let j = 12; j < paper.height; j += 19)
+      for (let i = 11; i < paper.width; i += 19) {
         const x = (i - view.ox) / scale,
           z = (j - view.oz) / scale
         if (lie(hole, { x, z }) !== 'Green') continue
@@ -243,7 +271,12 @@ export function yardageMap(canvas) {
   }
   function paint(ball) {
     ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0)
-    ctx.drawImage(paper, 0, 0)
+    // Rotate the terrain and downhill arrows together. Draw the flag and yardage upright.
+    ctx.save()
+    ctx.translate(w / 2, h / 2)
+    ctx.rotate(view.rotation ?? 0)
+    ctx.drawImage(paper, -paper.width / 2, -paper.height / 2)
+    ctx.restore()
     ctx.lineCap = 'round'
     ctx.beginPath()
     ctx.moveTo(X(start), Z(start))
@@ -271,7 +304,7 @@ export function yardageMap(canvas) {
     ctx.lineWidth = 1.3
     ctx.stroke()
     ctx.fill()
-    if (!shot) {
+    if (!shot && !outside(target)) {
       ctx.beginPath()
       ctx.arc(X(target), Z(target), 6, 0, Math.PI * 2)
       ctx.strokeStyle = ink
@@ -292,8 +325,9 @@ export function yardageMap(canvas) {
     ctx.fillText(text, 11, h - 8)
   }
   return {
-    aim(holeData, ball, angle, yards, isPutt) {
+    aim(holeData, ball, angle, yards, isPutt, orient = false) {
       const newLie = !start || start.x !== ball.x || start.z !== ball.z
+      const align = isPutt && orient
       shot = null
       start = ball
       target = { x: ball.x + Math.sin(angle) * yards, z: ball.z - Math.cos(angle) * yards }
@@ -302,25 +336,31 @@ export function yardageMap(canvas) {
         range !== yards ||
         hole !== holeData ||
         putting !== isPutt ||
+        cupUp !== align ||
         !view ||
-        outside(target) ||
+        // In Cup up, a full-power aim line can extend past the edge without moving the map.
+        (!align && outside(target)) ||
         outside(ball)
       ) {
         hole = holeData
         range = yards
         putting = isPutt
+        cupUp = align
         fit(ball, target)
       }
       paint(ball)
     },
-    follow(holeData, current, ball) {
+    follow(holeData, current, ball, orient = false) {
       if (shot !== current) {
+        const align = current.putt && orient
+        const changed = align && (start?.x !== current.from.x || start?.z !== current.from.z)
         shot = current
         start = shot.from
         trail = []
-        if (hole !== holeData || !view || putting !== shot.putt || outside(start)) {
+        if (hole !== holeData || !view || putting !== shot.putt || cupUp !== align || changed || outside(start)) {
           hole = holeData
           putting = shot.putt
+          cupUp = align
           fit(start, hole.pin)
         }
       }

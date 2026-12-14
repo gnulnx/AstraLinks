@@ -71,6 +71,23 @@ let socket = null,
 let dialogKey = '',
   audioContext
 const chart = yardageMap($('radar'))
+const orientation = $('cupUp')
+const orientationKey = 'astralinks.putting.cupUp'
+let cupUp = false
+try {
+  cupUp = localStorage.getItem(orientationKey) === 'true'
+} catch {}
+orientation.setAttribute('aria-pressed', String(cupUp))
+orientation.onclick = (event) => {
+  cupUp = !cupUp
+  orientation.setAttribute('aria-pressed', String(cupUp))
+  try {
+    localStorage.setItem(orientationKey, String(cupUp))
+  } catch {}
+  readout()
+  // After a pointer click, Space should still swing. Keyboard users keep focus on the toggle.
+  if (event.detail && ownTurn()) $('swing').focus({ preventScroll: true })
+}
 const display = roundDisplay($('game'), $('fullscreen'))
 const bag = clubPicker($('club'), $('clubList'), clubs, chooseClub)
 function chooseClub(index) {
@@ -245,6 +262,8 @@ const canPreview = () =>
   !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
 const ownTurn = () => canPreview() && flyoverStart === null && (!socket || seat === round.active)
 function updateControls() {
+  orientation.hidden = flight ? !flight.shot.putt : club !== 5
+  orientation.disabled = !canPreview() || Boolean(swingState)
   $('game').classList.toggle('scouting', Boolean(round && flyoverStart !== null))
   $('game').classList.toggle('tracking', Boolean(round && flight))
   const canSwing = ownTurn()
@@ -319,11 +338,11 @@ function readout() {
     ranges[5] *= puttScale.maximum
     bag.select(club, ranges)
     const yards = ranges[club]
-    chart.aim(h, ball, aim, yards, club === 5)
+    chart.aim(h, ball, aim, yards, club === 5, cupUp)
     $('radar').setAttribute(
       'aria-label',
       club === 5
-        ? 'Green with downhill arrows and straight putt line'
+        ? 'Green with downhill arrows and straight putt line' + (cupUp ? ', cup above ball' : '')
         : 'Full ' + clubs[club].name + ' line, ' + Math.round(yards) + ' yards without wind',
     )
   }
@@ -527,7 +546,7 @@ function animate(now) {
   if (flight) {
     fraction = playbackFraction(shot, elapsed)
     ball = sampleShot(shot, fraction)
-    chart.follow(hole(), shot, ball)
+    chart.follow(hole(), shot, ball, cupUp)
     direction = flight.shot.aim
     mode = 'flight'
     if (fraction >= 1) {
@@ -578,7 +597,7 @@ $('help').onclick = () =>
     'SHOT CONTROLS',
     'How to play',
     para(
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
+      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up below the map to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
     ),
     [
       [
@@ -775,7 +794,12 @@ document.addEventListener('keydown', (e) => {
   }
   if (!ownTurn()) return
   const active = document.activeElement
-  if (e.code === 'Space' && active?.id !== 'flyover' && !['SELECT', 'INPUT'].includes(active?.tagName)) {
+  if (
+    e.code === 'Space' &&
+    active?.id !== 'flyover' &&
+    active !== orientation &&
+    !['SELECT', 'INPUT'].includes(active?.tagName)
+  ) {
     e.preventDefault()
     if (!e.repeat) swing()
   } else if (e.key === 'Escape' && swingState) {

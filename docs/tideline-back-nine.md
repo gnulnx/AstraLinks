@@ -23,10 +23,17 @@ The first sunset had a straight orange edge where the sky met the sea. The revis
 
 [Wide tee view](last-light-tee.jpg) · [Portrait tee view](last-light-portrait.jpg)
 
+## Putting map
+
+Select the putter on any course and tap **Cup up** on the map. The cup sits at the top and the ball at the bottom. The downhill arrows turn with the green. As you adjust aim, only the gold line moves. The map holds its direction through the roll and lines up again for the next putt. Cup up starts off and the browser remembers your choice.
+
+[Last Light with Cup up and six degrees of right aim](cup-up.jpg)
+
 ## Local verification
 
 - The back nine plays to par 36 over 3,260 yards. The combined route plays to par 72 over 6,500 yards. The original front nine keeps its own scores and daily rotation.
-- All 51 Node tests passed under Node 24, including a nine-hole simulation that finished every hole with the same 8 mph crosswind.
+- All 53 Node tests passed under Node 24, including a nine-hole simulation that finished every hole with the same 8 mph crosswind.
+- Cup up passed checks from 16 directions at three distances. Local Chrome checks covered a putt on Last Light, the next putt, touch input, switching courses and short landscape screens.
 - Local Chrome checks covered routing, mobile practice, scorecards, challenges, private matches, daily play and saving a round. The final sunset passed desktop and mobile viewport checks at 1632 × 900 and 390 × 844.
 - This loopback preview runs the standalone build. It supports solo play and practice. Network features and rankings were checked separately on local test servers. Nothing was published.
 - Each hole has its own scene. Returning landmarks use scenic models. The waves and spray are animated independently of the ball and never change a penalty. The solo ending respects reduced motion.
