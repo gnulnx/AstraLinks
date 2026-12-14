@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { createGolfHost } from '../server/host.js'
-import { starts } from '../src/golf/green-read.js'
+import { newRound } from '../src/golf/round.js'
+import { starts, practiceGreen } from '../src/golf/green-read.js'
 
 const host = createGolfHost({ port: 0, hostname: '127.0.0.1' })
 const url = await host.listen()
@@ -24,6 +25,8 @@ try {
   await page.waitForSelector('#labPanel')
   assert.match(await text('labMetrics'), /30 ft.*−16 in.*−4.3%/)
   assert.match(await text('labBreak'), /← 3.0%.*→ 2.9%/)
+  assert.equal(await page.locator('#labCompare, #cupUp').count(), 0)
+  assert.equal(await option('cupUp').getAttribute('aria-pressed'), 'true')
   await tap('right')
   assert.equal(await text('angle'), '0.5°')
   assert.match(await text('labOffset'), /3.1 in R/)
@@ -45,23 +48,29 @@ try {
   assert.ok(await page.isHidden('#labOffset'))
   await tap('right')
   assert.equal(await text('angle'), '1.5°')
-  await tap('labCompare')
-  assert.ok(await page.isVisible('#shotStats'))
-  await tap('labCompare')
+  assert.equal(await page.locator('#labSwitches [aria-pressed=true]').count(), 0)
   assert.ok(await page.isHidden('#shotStats'))
-  assert.equal(await option('fine').getAttribute('aria-pressed'), 'false')
   await tap('labAll')
-  assert.equal(await page.locator('#labSwitches [aria-pressed=true]').count(), 11)
-  await tap('cupUp')
+  assert.equal(await page.locator('#labSwitches [aria-pressed=true]').count(), 12)
+  await option('cupUp').click()
+  await option('motion').click()
+  await tap('lowView')
+  await page.selectOption('#spot', '4')
   await page.reload()
-  assert.equal(await page.getAttribute('#cupUp', 'aria-pressed'), 'false')
-  await tap('cupUp')
+  await page.waitForSelector('#labPanel')
+  assert.equal(await page.inputValue('#spot'), '4')
+  assert.equal(await option('cupUp').getAttribute('aria-pressed'), 'false')
+  assert.equal(await option('motion').getAttribute('aria-pressed'), 'false')
+  assert.equal(await page.getAttribute('#lowView', 'aria-pressed'), 'true')
+  assert.match(await text('labBreak'), /← 4.7%.*← 4.7%.*← 4.8%/)
+  await tap('lowView')
   for (const [i, start] of starts.entries()) {
     await page.selectOption('#spot', String(i))
     assert.ok((await text('labMetrics')).includes(start.feet + ' ft'))
     assert.equal(await text('angle'), '0°')
     assert.ok(await page.isEnabled('#swing'))
   }
+  await tap('labSettings')
   await page.setViewportSize({width:390,height:844})
   await page.selectOption('#spot', '1')
   const putt = async pull => page.evaluate(pull => {
@@ -92,11 +101,42 @@ try {
   assert.equal(await page.inputValue('#spot'), '1')
   await tap('exitGame')
   await tap('solo')
-  assert.equal(await page.locator('#labPanel').count(), 0)
+  assert.ok(await page.isHidden('#labPanel'))
   assert.ok(await page.isEnabled('#club'))
-  assert.equal(await page.getAttribute('#cupUp', 'aria-pressed'), 'false')
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown')
+  await tap('puttingOptions')
+  assert.ok(await page.isHidden('#labStarts'))
+  assert.equal(await option('motion').getAttribute('aria-pressed'), 'false')
+  assert.equal(await option('cupUp').getAttribute('aria-pressed'), 'false')
+  await option('cupUp').click()
+  await tap('labSettings')
+  assert.ok(await page.isHidden('#labPanel'))
+  assert.match(await page.getAttribute('#radar', 'aria-label'), /cup above ball/)
+  // Resume a saved green and check that the normal round reads the same
+  // preferences, including choices made while in the lab.
+  const course = { name: 'Tideline Links', holes: [practiceGreen] }
+  const round = newRound(course)
+  round.winds = [round.wind]
+  round.players[0].ball = starts[4].ball
+  round.players[0].strokes = 3
+  await page.evaluate(save => localStorage.setItem('astralinks.solo.v1', JSON.stringify(save)), { course, round })
+  await page.goto(url + '/')
+  await tap('resume')
+  await page.waitForSelector('#greenRead')
+  assert.match(await text('labMetrics'), /Stroke 4.*24 ft/)
+  assert.match(await text('labBreak'), /← 4.7%/)
+  await tap('puttingOptions')
+  assert.equal(await option('cupUp').getAttribute('aria-pressed'), 'true')
+  assert.equal(await option('motion').getAttribute('aria-pressed'), 'false')
+  await option('breaks').click()
+  assert.ok(await page.isHidden('#labBreak'))
+  await page.keyboard.press('ArrowUp')
+  assert.ok(await page.isHidden('#greenRead'))
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await page.isVisible('#greenRead'))
+  assert.ok(await page.isHidden('#labBreak'))
   assert.deepEqual(errors, [])
-  console.log('PASS six starts, map overlays, individual switches, comparison, make, miss, reset and clean exit')
+  console.log('PASS six starts, map overlays, individual switches, low view, saved HUD, make, miss, reset and clean exit')
 } finally {
   await browser.close()
   await host.close()

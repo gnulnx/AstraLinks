@@ -5,6 +5,7 @@
   padding: 7px 10px;
 }
 #game.putting-lab :is(.holehud, .shot-info > :not(#greenRead), .chevron),
+#game.putting-read .shot-info > :is(.backspin, #elevation, #lastShot, #shotStats),
 #game.putting-lab.tracking :is(#labPanel, #labFeedback) {
   display: none;
 }
@@ -76,7 +77,15 @@
 }
 #game #labSwitches [data-option=arrows] { border-top: 1px solid var(--rule); margin-top: 6px; }
 #labPanel p { font-size: 14px; color: #dccfae; margin: 10px 0 0; }
-#game.putting-lab .shot-info { display: block; }
+#game.putting-read .shot-info { display: flex; }
+#game.putting-read .shot-info > #ownership { font-size: 10px; }
+#game.putting-read .shot-info > #ownership.solo { display: none; }
+#game.putting-read #greenRead { min-width: 0; }
+#game.putting-read:not(.putting-lab) #labPanel .lab-actions { margin-top: 0; }
+@media (max-width: 900px) {
+  #game.putting-read #greenRead { flex-basis: 100%; }
+  #game.putting-read .shot-info { flex-wrap: wrap; }
+}
 #greenRead, #greenRead > div { display: flex; align-items: center; justify-content: space-around; flex: 1; }
 #greenRead > div + div { border-left: 1px solid var(--rule); }
 #greenRead #labOffset { flex: .45; }
@@ -127,21 +136,15 @@
 }
 @media (max-height: 540px) {
   #labPanel:has(#labOptions:not([hidden])) { max-height: calc(100% - 124px); }
-  #labPanel:has(#labOptions:not([hidden])) > :is(h2, small) { display: none; }
-  #game.putting-lab #mapPanel { width: min(31svh, 136px); min-width: 0; }
+  #labPanel:has(#labOptions:not([hidden])) #labStarts > :is(h2, small) { display: none; }
+  #game.putting-lab #mapPanel { width: min(31svh, 136px); min-width: 0; max-width: none; }
   #labFeedback { top: auto; bottom: 114px; font-size: 14px; }
 }
-#game.lab-original #greenRead { display: none; }
-#game.lab-original .shot-info { display: flex; }
-#game.lab-original .shot-info > :is(#shotStats, #elevation) { display: block; }
-#game.lab-original #mapPanel { width: clamp(152px, 15vw, 210px); }
 @media (max-width: 720px) {
-  #game.lab-original #mapPanel { width: clamp(101px, 27vw, 142px); }
   #labPanel { max-height: calc(100% - 225px); }
   #labOptions { scrollbar-color: var(--brass) transparent; }
 }
 @media (max-height: 540px) {
-  #game.lab-original #mapPanel { width: min(110px, 33svh); }
   #labPanel { max-height: calc(100% - 20px); }
   #game #labSwitches button { height: 28px; }
 }

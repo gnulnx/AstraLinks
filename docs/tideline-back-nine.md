@@ -25,7 +25,7 @@ The first sunset had a straight orange edge where the sky met the sea. The revis
 
 ## Putting map
 
-Select the putter on any course and tap **Cup up** on the map. The cup sits at the top and the ball at the bottom. The downhill arrows turn with the green. As you adjust aim, only the gold line moves. The map holds its direction through the roll and lines up again for the next putt. Cup up starts off and the browser remembers your choice.
+With the putter selected, open **HUD options** below the map. **Cup up** starts on. The cup sits at the top and the ball at the bottom. The downhill arrows turn with the green. As you adjust aim, only the gold line moves. The map holds its direction through the roll and lines up again for the next putt. The browser remembers your choices across the putting lab, practice and regular rounds on this site.
 
 [Last Light with Cup up and six degrees of right aim](cup-up.jpg)
 
