@@ -11,7 +11,11 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-swiftshader'],
 })
 try {
-  const page = await browser.newPage({ viewport: { width: 1360, height: 860 }, hasTouch: true })
+  const page = await browser.newPage({
+    viewport: { width: 1360, height: 860 },
+    hasTouch: true,
+    deviceScaleFactor: process.env.CI ? 0.5 : 1,
+  })
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   page.on('request', r => {
@@ -31,8 +35,7 @@ try {
   assert.equal(await text('angle'), '0.5°')
   assert.match(await text('labOffset'), /3.1 in R/)
   const animated = await map()
-  await page.waitForTimeout(160)
-  assert.ok(await map() !== animated)
+  await page.waitForFunction(before => document.getElementById('radar').toDataURL() !== before, animated)
   await option('motion').click()
   const still = await map()
   await page.waitForTimeout(160)
