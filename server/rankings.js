@@ -248,5 +248,13 @@ export function rankings(directory, clock = Date.now) {
     })
     res.json(game.result)
   })
+  // Reject bad request bodies with a JSON error instead of Express's default
+  // handler, which logs a stack trace for every malformed client request.
+  router.use((err, req, res, next) => {
+    if (res.headersSent || !(err.status >= 400 && err.status < 500)) return next(err)
+    res.status(err.status).json({
+      error: err.type === 'entity.too.large' ? 'Request is too large.' : 'Invalid request.',
+    })
+  })
   return router
 }
