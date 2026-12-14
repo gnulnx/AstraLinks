@@ -147,3 +147,24 @@ test('hole boards verify strokes, share physical holes, and retain only their hi
   assert.deepEqual(await api('top-shots'), [])
   assert.equal((await api(board, { token })).counts[2], 0)
 })
+
+test('rankings returns JSON errors for malformed and oversized bodies', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'rank-body-'))
+  const host = createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
+  t.after(async () => {
+    await host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  const url = (await host.listen()) + '/api/rankings/players'
+  const post = (body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
+  for (const [body, status, error] of [
+    ['{"name":', 400, 'Invalid request.'],
+    [JSON.stringify({ name: 'a'.repeat(32768) }), 413, 'Request is too large.'],
+  ]) {
+    const response = await post(body)
+    assert.equal(response.status, status)
+    assert.match(response.headers.get('content-type'), /^application\/json/)
+    assert.deepEqual(await response.json(), { error })
+  }
+  assert.equal((await post(JSON.stringify({ name: 'Windward' }))).status, 201)
+})
