@@ -168,6 +168,19 @@ try {
   await click('solo')
   await page.locator('#game').waitFor()
   assert.match(await label('holeStats'), /14.*PRACTICE/)
+  // A touch browser can keep :hover on the selected button after a tap.
+  for (const id of ['stop', 'spin']) {
+    const button = page.locator('#' + id)
+    await button.tap()
+    assert.equal(await page.locator('.backspin [aria-pressed=true]').getAttribute('id'), id)
+    const [ink, fill] = await button.evaluate(el => {
+      const style = getComputedStyle(el)
+      return [style.color, style.backgroundColor]
+    })
+    assert.notEqual(ink, fill, id + ' label disappears after tapping')
+  }
+  await page.tap('#spin')
+  assert.equal(await page.locator('.backspin [aria-pressed=true]').count(), 0)
   const cupUp = page.locator('[data-option=cupUp]')
   assert.ok(await cupUp.isHidden())
   for (let i = 0; i < 5; i++) await key('ArrowDown')

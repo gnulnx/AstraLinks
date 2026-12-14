@@ -688,8 +688,14 @@ th {
 }
 #game .backspin button + button { border-left: 1px solid var(--rule); }
 #game .backspin svg { width: 21px; color: var(--brass); }
-#game .backspin [aria-pressed="true"] { background: var(--brass); color: var(--enamel); }
-#game .backspin [aria-pressed="true"] svg { color: inherit; }
+#game .backspin button[aria-pressed="true"] {
+  background: #245747;
+  color: var(--cream);
+  box-shadow: inset 0 -3px var(--brass);
+}
+@media (hover: none) {
+  #game .backspin button:hover { color: var(--cream); }
+}
 @media (max-width: 900px) {
   #game .backspin button { padding-inline: 9px; font-size: 14px; }
   #game .backspin svg { width: 16px; }
