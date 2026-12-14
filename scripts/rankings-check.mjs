@@ -47,7 +47,7 @@ try {
   await page.getByText('RANKED ROUND', { exact: true }).waitFor()
   assert.equal(await page.textContent('#courseLabel'), 'COASTAL NINE')
   await page.click('#exitGame')
-  assert.match(await page.textContent('#modalBody'), /can’t be resumed/)
+  assert.match(await page.textContent('#modalBody'), /No strokes recorded yet/)
   assert.ok(await page.locator('#modal.club-dialog').isVisible())
   await page.keyboard.press('Escape')
   await page.locator('#modal').waitFor({ state: 'hidden' })

@@ -8,6 +8,8 @@ import { newRound, nextHole, newWind } from '../src/golf/round.js'
 import { rankedCourses as courses } from '../src/golf/course.js'
 import { dailyHole } from '../src/golf/daily.js'
 import {
+  activeRankedSummary,
+  checkpointHole,
   dailyHoleResult,
   dailySwing,
   holeBoard,
@@ -234,8 +236,17 @@ export function rankings(directory, clock = Date.now) {
     const rows = query(`SELECT name, score, rank() OVER (ORDER BY score) AS rank FROM scores
       JOIN players ON players.id=player WHERE board=? ORDER BY score,name LIMIT 50`).all(board)
     const personal = player && best(board, player.id)
-    const active = daily && player && !personal && gameFor(board, player.id)
-    res.json({ rows, personal, name: player?.name, date: daily?.date, active: Boolean(active) })
+    const existing = player ? gameFor(board, player.id) : null
+    const active = daily && !personal && existing
+    const activeRound = !daily ? activeRankedSummary(existing, courses.get(board)) : null
+    res.json({
+      rows,
+      personal,
+      name: player?.name,
+      date: daily?.date,
+      active: Boolean(active),
+      ...(activeRound ? { activeRound } : {}),
+    })
   })
   router.post('/:id/start', (req, res) => {
     const {
@@ -246,10 +257,15 @@ export function rankings(directory, clock = Date.now) {
     } = req
     if (daily && req.body?.date !== board)
       return res.status(409).json({ error: 'A new Daily Hole is ready. Reopen the board.' })
+    const resume = !daily && req.body?.resume === true
     const game = transaction(db, () => {
       query('DELETE FROM rounds WHERE updated<?').run(clock() - week)
-      const existing = daily && gameFor(board, player.id)
-      if (existing) return existing
+      const existing = gameFor(board, player.id)
+      if (daily && existing) return existing
+      if (resume) {
+        if (!existing || existing.done || existing.result) return null
+        return existing
+      }
       const winds = daily ? [daily.wind] : courses.get(id).holes.map(newWind)
       const next = { id, ticket: secret(), winds }
       if (daily) {
@@ -259,6 +275,7 @@ export function rankings(directory, clock = Date.now) {
       save(board, player.id, next)
       return next
     })
+    if (!game) return res.status(409).json({ error: 'No active ranked round to resume.' })
     res.json(publicGame(game))
   })
   const expired = (res) => res.status(409).json({ error: 'Round expired. Reopen the board.' })
@@ -273,11 +290,13 @@ export function rankings(directory, clock = Date.now) {
     if (!result) return res.status(422).json({ error: 'Hole could not be verified.' })
     const response = transaction(db, () => {
       // A second host process may have started a new round during replay.
+      const fresh = gameFor(board, player.id)
       if (
-        gameFor(board, player.id)?.ticket !== ticket ||
+        fresh?.ticket !== ticket ||
         !query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token)
       ) return
       recordHole(hole.key, player, result)
+      if (checkpointHole(fresh, index, shots)) save(board, player.id, fresh)
       return readHole(hole.key, player)
     })
     if (!response) return expired(res)
@@ -317,6 +336,7 @@ export function rankings(directory, clock = Date.now) {
       return res.status(422).json({ error: 'Score could not be verified.' })
     transaction(db, () => {
       game.result = record(board, player.id, score)
+      delete game.holeShots
       save(board, player.id, game)
     })
     res.json(game.result)

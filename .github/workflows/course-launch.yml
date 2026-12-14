@@ -27,4 +27,5 @@ jobs:
       - run: npm run build
       - run: node scripts/golf-lobby-check.mjs
       - run: node scripts/putting-lab-check.mjs
+      - run: node scripts/render-stall-check.mjs
       - run: npm run test:static

@@ -3,6 +3,8 @@ import { rankedCourses as courses } from '../src/golf/course.js'
 import { newRound, nextHole, newWind } from '../src/golf/round.js'
 import { replay, handleError } from '../src/golf/verification.js'
 import {
+  activeRankedSummary,
+  checkpointHole,
   dailyHoleResult,
   dailySwing,
   holeBoard,
@@ -152,20 +154,6 @@ export async function rankings(request, db, route) {
       board,
       player.id,
     ).first()
-  if (!write) {
-    const { results: rows } = await sql(
-      `SELECT name,score,rank() OVER (ORDER BY score) AS rank FROM rounds
-      JOIN players ON players.id=player WHERE board=? AND score IS NOT NULL ORDER BY score,normalized LIMIT 50`,
-      board,
-    ).all()
-    const personal = player && (await best())
-    const active =
-      daily &&
-      player &&
-      !personal &&
-      (await sql('SELECT 1 FROM rounds WHERE board=? AND player=?', board, player.id).first())
-    return reply({ name: player?.name, personal, rows, date: daily?.date, active: Boolean(active) })
-  }
   const get = () =>
     sql(
       'SELECT game,revision,score FROM rounds WHERE board=? AND player=? AND updated>?',
@@ -173,8 +161,35 @@ export async function rankings(request, db, route) {
       player.id,
       Date.now() - week,
     ).first()
+  if (!write) {
+    const { results: rows } = await sql(
+      `SELECT name,score,rank() OVER (ORDER BY score) AS rank FROM rounds
+      JOIN players ON players.id=player WHERE board=? AND score IS NOT NULL ORDER BY score,normalized LIMIT 50`,
+      board,
+    ).all()
+    const personal = player && (await best())
+    const currentRow = player && (await get())
+    const existingGame = currentRow ? JSON.parse(currentRow.game) : null
+    const active = daily && player && !personal && Boolean(existingGame)
+    const activeRound = !daily ? activeRankedSummary(existingGame, course) : null
+    return reply({
+      name: player?.name,
+      personal,
+      rows,
+      date: daily?.date,
+      active: Boolean(active),
+      ...(activeRound ? { activeRound } : {}),
+    })
+  }
   if (action === 'start') {
     if (daily && body.date !== board) return expired()
+    if (!daily && body.resume === true) {
+      const existing = await get()
+      const parsed = existing ? JSON.parse(existing.game) : null
+      if (!parsed || parsed.done || parsed.result)
+        return fail('No active ranked round to resume.', 409)
+      return reply(publicGame(parsed))
+    }
     const game = { id, ticket: secret(), winds: daily ? [daily.wind] : course.holes.map(newWind) }
     if (daily) {
       game.date = board
@@ -205,10 +220,31 @@ export async function rankings(request, db, route) {
     if (!result) return fail('Hole could not be verified.', 422)
     const guard = guardRound("json_extract(r.game,'$.ticket')=?", body.ticket)
     const writes = writeHole(hole, result, guard)
+    const checkpointed = checkpointHole(game, index, body.shots)
+    const extraWrites = checkpointed
+      ? [
+          sql(
+            `UPDATE rounds SET revision=?,updated=?,game=?
+            WHERE board=? AND player=? AND revision=? AND json_extract(game,'$.ticket')=?
+            AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?)`,
+            secret(),
+            Date.now(),
+            JSON.stringify(game),
+            board,
+            player.id,
+            current.revision,
+            body.ticket,
+            key,
+          ),
+        ]
+      : []
     const [active, ...results] = await db.batch([
-      sql(guard.statement, ...guard.values), ...writes, ...holeReads(),
+      sql(guard.statement, ...guard.values),
+      ...writes,
+      ...extraWrites,
+      ...holeReads(),
     ])
-    return active.results.length ? holeReply(results.slice(writes.length)) : expired()
+    return active.results.length ? holeReply(results.slice(writes.length + extraWrites.length)) : expired()
   }
   let score
   let dailyResult
@@ -232,6 +268,7 @@ export async function rankings(request, db, route) {
     if (!score || score !== body.score) return fail('Score could not be verified.', 422)
   } else return fail('Invalid action', 404)
   game.done = Boolean(score)
+  if (game.done) delete game.holeShots
   game.improved = game.done && (current.score === null || score < current.score)
   const revision = secret()
   const update = sql(

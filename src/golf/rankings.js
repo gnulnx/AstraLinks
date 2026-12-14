@@ -2,20 +2,35 @@ import './rankings.css'
 import { dailyHole } from './daily.js'
 import { routeFor } from './highlights.js'
 import { rankedCourses, holeNumber } from './course.js'
+import { savedRanked, clearRanked, reconcileRankedResume } from './progress.js'
 const $ = (id) => document.getElementById(id)
 const official = new Map([['daily', dailyHole().course], ...rankedCourses])
 const key = 'astralinks.player'
+let diagnostics = null
+export function setRankingsDiagnostics(diag) {
+  diagnostics = diag
+}
 async function api(path, body) {
   const token = localStorage.getItem(key)
-  const response = await fetch('/api/rankings/' + path, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
-    },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15000),
-  })
+  const method = body ? 'POST' : 'GET'
+  const url = '/api/rankings/' + path
+  const reqId = diagnostics?.beginRequest(method, url) ?? null
+  let response
+  try {
+    response = await fetch(url, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    })
+  } catch (err) {
+    diagnostics?.endRequest(reqId, { status: null, ok: false, error: err?.name || 'network' })
+    throw err
+  }
+  diagnostics?.endRequest(reqId, { status: response.status, ok: response.ok })
   const data = await response.json().catch(() => null)
   if (!response.ok || !data)
     throw new Error(data?.error || 'Rankings unavailable. Check the game server.')
@@ -84,7 +99,11 @@ function render(board, course, intro) {
   $('rankStart').hidden = Boolean(daily && best)
   $('rankStart').textContent = daily
     ? board.active ? 'Resume daily' : 'Play today’s hole'
-    : intro ? 'Start ranked round' : 'Play ranked'
+    : board.resumable
+      ? 'Resume ranked round'
+      : intro ? 'Start ranked round' : 'Play ranked'
+  $('rankDiscard').hidden = Boolean(daily || !board.resumable)
+  $('rankDiscard').textContent = 'Start new round'
   $('backup').hidden = !board.name
   $('recover').hidden = Boolean(board.name)
   $('dailyPractice').hidden = !daily
@@ -96,18 +115,49 @@ export function rankings(menu, start, practice) {
     date,
     intro,
     needsNickname,
+    resumableInfo = null,
+    confirmingDiscard = false,
     revision = 0
   const status = $('boardStatus')
   const picker = $('boardHole')
   picker.onchange = () => open(id, false, picker.value)
   function busy(flag) {
     for (const el of document.querySelectorAll(
-      '#boardCourses button, #rankStart, #playerTools button, #useCode',
+      '#boardCourses button, #rankStart, #rankDiscard, #playerTools button, #useCode',
     ))
       el.disabled = flag
   }
+  function resumableFor(courseId, data) {
+    if (courseId === 'daily' || !data?.name) return null
+    const serverActive = data.activeRound
+    if (!serverActive) {
+      // Server no longer has an active round for this course; drop any stale local cache.
+      clearRanked(courseId)
+      return null
+    }
+    const local = savedRanked(courseId)
+    const course = official.get(courseId)
+    if (local && local.shots.length > 0) {
+      return {
+        hole: holeNumber(course, local.hole),
+        holes: course.holes.length,
+        source: 'local',
+      }
+    }
+    if (serverActive.completedHoles > 0) {
+      const nextIndex = Math.min(course.holes.length - 1, serverActive.completedHoles)
+      return {
+        hole: holeNumber(course, nextIndex),
+        holes: course.holes.length,
+        source: 'server',
+      }
+    }
+    return null
+  }
   async function open(courseId, direct = false, selected = '') {
     intro = direct
+    confirmingDiscard = false
+    resumableInfo = null
     const version = ++revision
     id = official.has(courseId) ? courseId : 'tideline'
     const route = official.get(id)
@@ -121,7 +171,7 @@ export function rankings(menu, start, practice) {
     dialog.scrollTop = 0
     for (const btn of $('boardCourses').children)
       btn.setAttribute('aria-pressed', String(btn.value === id))
-    $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = true
+    $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = $('rankDiscard').hidden = true
     $('recoveryCode').value = ''
     $('boardTitle').textContent = intro ? official.get(id).name : id === 'daily' ? 'Daily Hole' : 'Leaderboard'
     $('boardDate').textContent = 'AstraLinks'
@@ -135,16 +185,19 @@ export function rankings(menu, start, practice) {
       if (version !== revision) return
       date = data.date
       needsNickname = !data.name
+      resumableInfo = selected === '' ? resumableFor(id, data) : null
       const hole = route.holes[selected]
       if (hole && data.personal && !data.rows.some((row) => row.name === data.name)) data.rows.push(data.personal)
-      render(data, hole ? { holes: [hole] } : route, intro)
+      render({ ...data, resumable: Boolean(resumableInfo) }, hole ? { holes: [hole] } : route, intro)
       if (hole) {
         $('boardInfo').textContent = 'Par ' + hole.par + '  /  Top 5  /  Best score per player'
         $('rankStart').textContent = 'Play ranked round'
       }
       $('rankEntry').hidden = false
-      status.textContent = ''
-      if (intro && data.name && dialog.open) await play(version)
+      status.textContent = resumableInfo
+        ? 'Active ranked round at Hole ' + resumableInfo.hole + ' of ' + resumableInfo.holes + '. Resume or start a new round.'
+        : ''
+      if (intro && data.name && !resumableInfo && dialog.open) await play(version, false)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     }
@@ -208,6 +261,7 @@ export function rankings(menu, start, practice) {
     try {
       const data = await api('recover', { code: code.value })
       localStorage.setItem(key, data.token)
+      clearRanked()
       if (version === revision) await open(id, intro)
     } catch (err) {
       if (version === revision) status.textContent = err.message
@@ -215,15 +269,29 @@ export function rankings(menu, start, practice) {
       if (version === revision) busy(false)
     }
   }
+  $('rankDiscard').onclick = async () => {
+    if ($('rankDiscard').disabled) return
+    if (!confirmingDiscard) {
+      confirmingDiscard = true
+      $('rankDiscard').textContent = 'Confirm discard & start new'
+      status.textContent =
+        'Starting a new round replaces your unfinished ranked round (posted hole scores stay on the board). Click again to confirm or Resume to keep playing.'
+      return
+    }
+    confirmingDiscard = false
+    clearRanked(id)
+    await play(revision, false)
+  }
   $('rankEntry').onsubmit = async (e) => {
     e.preventDefault()
     if ($('rankStart').disabled) return
     if (needsNickname && !intro && id !== 'daily') return open(id, true)
-    await play(revision)
+    confirmingDiscard = false
+    await play(revision, Boolean(resumableInfo))
   }
-  async function play(version) {
+  async function play(version, resume = false) {
     busy(true)
-    status.textContent = 'Preparing the first tee…'
+    status.textContent = resume ? 'Resuming ranked round…' : 'Preparing the first tee…'
     try {
       if (needsNickname) {
         const name = $('handle').value.trim()
@@ -233,15 +301,48 @@ export function rankings(menu, start, practice) {
         needsNickname = false
         render({ ...player, date, rows: [] }, official.get(id), intro)
       }
-      const game = await api(id + '/start', { date })
+      const game = await api(id + '/start', resume ? { resume: true } : { date })
       if (version !== revision || !dialog.open) return
+      if (id === 'daily') {
+        dialog.close()
+        start({ ...game, shots: [] })
+        return
+      }
+      if (resume) {
+        const course = official.get(id)
+        const restored = reconcileRankedResume(course, game, savedRanked(id))
+        if (!restored) {
+          clearRanked(id)
+          status.textContent = 'Could not restore round progress. Start a new ranked round.'
+          resumableInfo = null
+          $('rankStart').textContent = 'Start ranked round'
+          $('rankDiscard').hidden = true
+          return
+        }
+        dialog.close()
+        start({ ...restored.game, round: restored.round })
+        return
+      }
+      clearRanked(id)
       dialog.close()
-      start({ ...game, shots: [] })
+      start({ ...game, shots: [], holeStart: 0 })
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
       if (version === revision) busy(false)
     }
+  }
+  open.resume = async (courseId) => {
+    const route = official.get(courseId)
+    if (!route || courseId === 'daily') return false
+    const game = await api(courseId + '/start', { resume: true })
+    const restored = reconcileRankedResume(route, game, savedRanked(courseId))
+    if (!restored) {
+      clearRanked(courseId)
+      throw new Error('This ranked round can no longer be resumed. Start a new round from Leaderboard.')
+    }
+    start({ ...restored.game, round: restored.round })
+    return true
   }
   return open
 }
@@ -259,6 +360,7 @@ export function postScore(wrap, game, round) {
         shots: game.shots,
         score,
       })
+      clearRanked(game.id)
       note.textContent =
         (result.improved ? 'Personal best!  ' : '') +
         result.name +

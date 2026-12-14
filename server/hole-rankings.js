@@ -70,8 +70,41 @@ export function dailyHoleResult(daily, game) {
   return { score, wind: daily.wind, highlight }
 }
 
+export function sanitizeShot(input) {
+  return {
+    aim: input.aim,
+    club: input.club,
+    power: input.power,
+    timing: input.timing,
+    spin: input.spin ?? 'none',
+  }
+}
+
+export function checkpointHole(game, index, shots) {
+  if (!game || game.done || game.result) return false
+  const expected = game.completedHoles ?? 0
+  if (index !== expected || !Array.isArray(shots)) return false
+  const holeShots = Array.isArray(game.holeShots) ? game.holeShots.slice(0, expected) : []
+  holeShots.push(shots.map(sanitizeShot))
+  game.holeShots = holeShots
+  game.completedHoles = expected + 1
+  return true
+}
+
+export function activeRankedSummary(game, course) {
+  if (!game || game.done || game.result) return null
+  return {
+    completedHoles: game.completedHoles ?? 0,
+    holes: course.holes.length,
+  }
+}
+
 export function publicGame(game) {
-  const { highlight, ...response } = game
+  const { highlight, holeShots, ...response } = game
+  if (Array.isArray(holeShots)) {
+    response.shots = holeShots.flat()
+    response.completedHoles = game.completedHoles ?? holeShots.length
+  }
   return response
 }
 

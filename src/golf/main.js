@@ -1,10 +1,12 @@
 import { createOnline } from './online.js'
 import { dailyHole } from './daily.js'
 import { addSharing, sharedWind } from './share.js'
-import { savedSolo, saveSolo } from './progress.js'
+import { savedSolo, saveSolo, savedRanked, saveRanked, clearRanked } from './progress.js'
 import { broadcast } from './broadcast.js'
 import { rememberShot } from './highlights.js'
-import { rankings, postScore, dailyShot, topShots, holeStandings } from './rankings.js'
+import { rankings, postScore, dailyShot, topShots, holeStandings, setRankingsDiagnostics } from './rankings.js'
+import { createRenderGuard } from './render-guard.js'
+import { createDiagnostics, mountDiagnosticsOverlay } from './diagnostics.js'
 import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
@@ -35,6 +37,24 @@ const boardsEnabled = import.meta.env.VITE_STATIC_ONLY !== '1'
 const lanEnabled = import.meta.env.VITE_LAN
 const builderEnabled = import.meta.env.VITE_BUILDER
 const params = new URLSearchParams(location.search)
+const renderGuard = createRenderGuard()
+const diagnostics = createDiagnostics({
+  enabled: params.get('perf') === '1' || params.get('diag') === '1',
+})
+setRankingsDiagnostics(diagnostics)
+const perfHud = mountDiagnosticsOverlay(diagnostics, $('game'))
+window.__astralinksPerf = {
+  get enabled() {
+    return diagnostics.enabled
+  },
+  enable: () => diagnostics.enable(),
+  disable: () => diagnostics.disable(),
+  toggle: () => diagnostics.toggle(),
+  clear: () => diagnostics.clear(),
+  snapshot: () => diagnostics.snapshot(),
+}
+let lastAnimateAt = 0
+let forceRenderOnce = true
 let ranked = null,
   privateMatch = false,
   sharedWinds = null
@@ -46,10 +66,24 @@ function refreshLobby() {
   if (saved)
     $('resume').textContent =
       'Resume ' + saved.course.name + ' · Hole ' + holeNumber(saved.course, saved.round.hole)
+  const savedRank = boardsEnabled ? savedRanked() : null
+  $('resumeRanked').hidden = !savedRank
+  if (savedRank)
+    $('resumeRanked').textContent =
+      'Resume ranked ' + savedRank.course.name + ' · Hole ' + holeNumber(savedRank.course, savedRank.hole)
   $('dailyName').textContent = dailyHole().hole.name
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && screen === 'lobby') refreshLobby()
+  renderGuard.setHidden(document.hidden)
+  if (!document.hidden) {
+    renderGuard.markInteractive(performance.now())
+    forceRenderOnce = true
+    if (screen === 'lobby') refreshLobby()
+  }
+})
+window.addEventListener('resize', () => {
+  renderGuard.markInteractive(performance.now())
+  forceRenderOnce = true
 })
 let course = tideline,
   round,
@@ -86,6 +120,7 @@ function chooseClub(index) {
   if (lab) return
   club = index
   if (club === 5) spin = 'none'
+  renderGuard.markInteractive(performance.now())
   updateControls()
   suggestPower()
   updateSwing()
@@ -94,6 +129,7 @@ function chooseClub(index) {
 for (const id of ['stop', 'spin']) {
   $(id).onclick = () => {
     spin = spin === id ? 'none' : id
+    renderGuard.markInteractive(performance.now())
     updateControls()
   }
 }
@@ -251,11 +287,14 @@ function playingSurface() {
   switchScreen('game')
   try {
     scene ??= createScene($('world'))
+    scene.applyQuality(renderGuard.tier())
   } catch (e) {
     console.error(e)
     leave('The 3D course needs WebGL 2. Enable browser hardware acceleration and reopen AstraLinks.')
     return false
   }
+  renderGuard.markInteractive(performance.now())
+  forceRenderOnce = true
   if (!frame) frame = requestAnimationFrame(animate)
   return true
 }
@@ -317,6 +356,7 @@ function stopFlyover() {
 }
 function aimChange(degrees) {
   aim += (degrees * (club === 5 && hud.settings.fine ? 0.5 : 1) * Math.PI) / 180
+  renderGuard.markInteractive(performance.now())
   readout()
 }
 function updateSwing(position = CENTER, shownPower = suggestedPower) {
@@ -338,10 +378,15 @@ function updateSwing(position = CENTER, shownPower = suggestedPower) {
   $('powerVal').value = phase === 'idle' ? percent + ' suggested' : percent
 }
 function resetSwing(hint) {
+  const wasSwinging = Boolean(swingState)
   swingState = null
   updateSwing()
   if (hint) $('swingHint').textContent = hint
   updateControls()
+  if (wasSwinging) {
+    renderGuard.markInteractive(performance.now())
+    forceRenderOnce = true
+  }
 }
 function suggestPower() {
   const { ball } = player(),
@@ -401,6 +446,9 @@ function refresh(reset = true) {
     stopFlyover()
     scene.setHole(h, Boolean(lab))
     loadedHole = round.hole
+    renderGuard.resetWarmup()
+    renderGuard.markInteractive(performance.now())
+    forceRenderOnce = true
   }
   if (!canPreview()) stopFlyover()
   const rise = scene.elevationAt(h.pin) - scene.elevationAt(p.ball)
@@ -480,7 +528,10 @@ function showCard() {
               }
               if (ranked) ranked.holeStart = ranked.shots.length
               nextHole(course, round)
-              if (ranked) round.wind = ranked.winds[round.hole]
+              if (ranked) {
+                round.wind = ranked.winds[round.hole]
+                saveRanked(ranked)
+              }
               if (isSoloRound()) {
                 round.winds[round.hole] ??= round.wind
                 round.wind = round.winds[round.hole]
@@ -568,6 +619,8 @@ function sync() {
 function skipSunset() {
   if (flight?.sunset == null) return false
   flight = null
+  renderGuard.markInteractive(performance.now())
+  forceRenderOnce = true
   sync()
   return true
 }
@@ -581,6 +634,13 @@ function animate(now) {
     return
   }
   if (!round) return
+  const frameDelta = lastAnimateAt ? now - lastAnimateAt : 16.7
+  lastAnimateAt = now
+  const frameCheck = renderGuard.beginFrame(now, { swingActive: Boolean(swingState) })
+  if (frameCheck.tierChanged) {
+    scene.applyQuality(frameCheck.quality)
+    forceRenderOnce = true
+  }
   if (swingState?.input) {
     if (now >= swingState.contact) strike(swingState.input, now)
   } else if (swingState) {
@@ -644,17 +704,77 @@ function animate(now) {
     }
   }
   if (reading && !flight) chart.animate(now)
-  scene.render(ball, direction, now / 1000, {
-    mode,
-    lowView: reading && hud.low && mode !== 'flyover' && mode !== 'sunset',
-    wind: windAt(round),
-    flyover,
-    shot: mode === 'sunset' ? null : shot,
-    fraction,
-    club,
-    swingState,
-    elapsed,
+  const swingActive = Boolean(swingState)
+  const animating = Boolean(flight || flyoverStart !== null)
+  const decision = renderGuard.shouldRender3D(now, {
+    swingActive,
+    animating,
+    force: forceRenderOnce,
   })
+  let renderWorkMs = 0
+  if (decision.render) {
+    forceRenderOnce = false
+    const renderStart = performance.now()
+    scene.render(ball, direction, now / 1000, {
+      mode,
+      lowView: reading && hud.low && mode !== 'flyover' && mode !== 'sunset',
+      wind: windAt(round),
+      flyover,
+      shot: mode === 'sunset' ? null : shot,
+      fraction,
+      club,
+      swingState,
+      elapsed,
+    })
+    renderWorkMs = performance.now() - renderStart
+    renderGuard.markRendered(now)
+  }
+  if (diagnostics.enabled) {
+    const currentHole = hole()
+    const gameMode = lab
+      ? 'putting-lab'
+      : socket
+        ? privateMatch
+          ? 'private'
+          : 'lan'
+        : ranked?.id === 'daily'
+          ? 'daily'
+          : ranked
+            ? 'ranked'
+            : course.practice
+              ? 'practice'
+              : 'solo'
+    const gamePhase = swingState
+      ? 'swing:' + swingState.phase
+      : flight
+        ? 'flight'
+        : flyoverStart !== null
+          ? 'flyover'
+          : round.stage
+    diagnostics.updateContext({
+      ...scene.getRenderInfo(),
+      quality: frameCheck.quality.name,
+      renderGuardArmed: frameCheck.swingGuardArmed,
+      renderGuardActive: !decision.render && decision.reason === 'swing-guard',
+      hole: currentHole
+        ? {
+            id: ranked?.id || course.name,
+            name: currentHole.name,
+            index: round.hole,
+            layout: currentHole.layout || '',
+          }
+        : null,
+      mode: gameMode,
+      phase: gamePhase,
+    })
+    diagnostics.recordFrame({
+      dt: frameCheck.measuredCycleMs ?? frameDelta,
+      renderMs: renderWorkMs,
+      skipped: !decision.render,
+      reason: decision.reason,
+    })
+    perfHud.refresh(now)
+  }
   frame = requestAnimationFrame(animate)
 }
 function send(data) {
@@ -721,8 +841,10 @@ function strike(input, now) {
   }
   const shot = takeShot(course, round, input)
   if (shot) {
-    if (ranked) ranked.shots.push(input)
-    else if (isSoloRound()) saveSolo(course, round)
+    if (ranked) {
+      ranked.shots.push(input)
+      saveRanked(ranked)
+    } else if (isSoloRound()) saveSolo(course, round)
     flight = { shot, start: now }
     refresh(false)
   }
@@ -773,13 +895,15 @@ function isSoloRound() {
   return round && !ranked && !socket && !course.practice && round.players.length === 1
 }
 function exitText() {
-  if (socket) return 'Leaving closes the round for both players.'
-  if (ranked?.id === 'daily') return 'Resume from Daily Hole before midnight UTC.'
+  if (socket) return 'Leaving closes the round for both players. Refreshing reconnects automatically.'
+  if (ranked?.id === 'daily') return 'Your Daily Hole progress is saved on the server. Resume from Daily Hole before midnight UTC.'
   if (ranked)
-    return (
-      'This ranked round can’t be resumed. Posted hole scores stay on the board. Finish all ' + course.holes.length + ' holes to post your total.'
-    )
-  if (course.practice) return 'You can restart this hole from Practice at any time.'
+    return ranked.shots?.length
+      ? 'Your ranked round progress is saved on this device and completed holes are saved on the server. Resume it from the clubhouse or leaderboard to finish all ' +
+        course.holes.length +
+        ' holes and post your total.'
+      : 'No strokes recorded yet. You can start a new ranked round from the clubhouse at any time.'
+  if (course.practice) return 'Practice holes aren’t saved. You can restart this hole from Practice at any time.'
   if (isSoloRound() && !round.turn && savedSolo())
     return 'Your previous solo save is still available in the clubhouse.'
   if (isSoloRound() && saveSolo(course, round))
@@ -791,6 +915,22 @@ $('resume').onclick = () => {
   if (!saved) return refreshLobby()
   course = saved.course
   startSolo(null, saved.round)
+}
+$('resumeRanked').onclick = async () => {
+  const saved = savedRanked()
+  if (!saved) return refreshLobby()
+  $('resumeRanked').disabled = true
+  $('message').textContent = 'Resuming ranked round…'
+  try {
+    await openBoard.resume(saved.id)
+    $('message').textContent = ''
+  } catch (err) {
+    clearRanked(saved.id)
+    refreshLobby()
+    $('message').textContent = err.message
+  } finally {
+    $('resumeRanked').disabled = false
+  }
 }
 $('solo').onclick = () => startSolo(null)
 function startSolo(game, previous) {
@@ -819,6 +959,8 @@ swingButton.onclick = (event) => {
 }
 swingButton.oncontextmenu = (event) => event.preventDefault()
 $('flyover').onclick = () => {
+  renderGuard.markInteractive(performance.now())
+  forceRenderOnce = true
   if (flyoverStart !== null) {
     stopFlyover()
   } else if (canPreview() && !swingState && !modal.open) {

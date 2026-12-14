@@ -858,7 +858,8 @@ body:has(#lobby:not([hidden])) .cab {
 body:not(:has(#lobby:not([hidden]))) #daily,
 body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: none; }
 #daily:hover, #daily:focus-visible { background: #14514c; border-color: #fff5ca; }
-#resume {
+#resume,
+#resumeRanked {
   width: 100%;
   margin-top: 10px;
   background: var(--honey);
@@ -868,7 +869,13 @@ body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: 
   font: italic 800 18px var(--title);
   text-transform: uppercase;
 }
+#resumeRanked {
+  background: #14514c;
+  color: var(--milk);
+  border: 1px solid var(--honey);
+}
 #resume:hover { background: var(--milk); }
+#resumeRanked:hover { background: var(--honey); color: var(--night); }
 @media (max-width: 760px), (max-aspect-ratio: 4/5) {
   #daily { padding: 7px 11px; font-size: 17px; gap: 6px; }
   #daily strong { display: none; }

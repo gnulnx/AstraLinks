@@ -97,6 +97,7 @@
           <h2 id="selectionName"></h2>
           <p id="details"></p>
           <button id="resume" hidden></button>
+          <button id="resumeRanked" hidden></button>
           <button id="routing"><svg viewBox="0 0 24 20"><path d="M1 1h22v18H1zM1 7h22M1 13h22M9 7v12m7-12v12" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Scorecard</button>
         </aside>
         <div class="key-strip"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Select</span></div>
@@ -120,7 +121,10 @@
               <p id="nicknameRules">3–16 letters, numbers or underscores</p>
             </div>
             <div id="myRank" hidden></div>
-            <button id="rankStart">Play ranked</button>
+            <div class="rank-actions">
+              <button id="rankStart">Play ranked</button>
+              <button id="rankDiscard" type="button" hidden>Start new round</button>
+            </div>
           </form>
           <div id="playerTools" hidden>
             <button id="backup" type="button">Get recovery code</button>

@@ -9,7 +9,8 @@
     "build": "vite build --mode laptop",
     "preview": "vite preview --host 127.0.0.1",
     "test": "node --test",
-    "test:browser": "npm run build && node scripts/golf-lobby-check.mjs && node scripts/scorecard-check.mjs && node scripts/rankings-check.mjs && node scripts/daily-check.mjs && node scripts/online-check.mjs && node scripts/highlights-check.mjs && node scripts/putting-lab-check.mjs",
+    "test:browser": "npm run build && node scripts/golf-lobby-check.mjs && node scripts/scorecard-check.mjs && node scripts/rankings-check.mjs && node scripts/daily-check.mjs && node scripts/online-check.mjs && node scripts/highlights-check.mjs && node scripts/putting-lab-check.mjs && node scripts/render-stall-check.mjs",
+    "test:stall": "npm run build && node scripts/render-stall-check.mjs",
     "build:static": "vite build --mode standalone --outDir dist-static",
     "test:static": "npm run build:static && node scripts/static-check.mjs",
     "build:site": "node scripts/build-site.mjs"
