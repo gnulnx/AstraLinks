@@ -125,12 +125,19 @@ async function measureHole(context, layout, maxTris) {
     const phaseAfterRelease = await page.locator('#swingMeter').getAttribute('data-phase')
     assert.equal(phaseWhileHeld, 'power', 'Holding pointer must stay in power phase')
     assert.equal(phaseAfterRelease, 'power', 'Releasing pointer must never trigger power/strike')
+
+    // Measure a fresh swing. The hold and the cross-process UI reads above
+    // can consume the rest of the backswing on a busy software renderer.
+    await page.keyboard.press('Escape')
+    await waitForSettledRaf(page)
+    await page.mouse.click(sx, sy)
     await waitForPowerReady(page)
 
     // Start painted-frame rAF observer measuring actual layout geometry of #swingNeedle
-    const paintPromise = page.evaluate(() => {
-      return new Promise((resolve) => {
-        const meterEl = document.getElementById('swingMeter')
+    await page.evaluate(() => {
+      const meterEl = document.getElementById('swingMeter')
+      if (meterEl.dataset.phase !== 'power') throw Error('Power expired before the strike probe')
+      window.meterPaint = new Promise((resolve) => {
         const track = meterEl.querySelector('.meter-track')
         const needle = document.getElementById('swingNeedle')
         const samples = []
@@ -179,7 +186,7 @@ async function measureHole(context, layout, maxTris) {
     // Tap to set power and enter strike phase (unblocked rAF sweep measurement)
     await page.mouse.down()
     await page.mouse.up()
-    const meter = await paintPromise
+    const meter = await page.evaluate(() => window.meterPaint)
 
     const postSwingSnap = await page.evaluate(() => window.__astralinksPerf.snapshot())
     const swingGuardSkipped = postSwingSnap.frames.filter(
