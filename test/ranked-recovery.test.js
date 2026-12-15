@@ -13,6 +13,8 @@ import {
   savedRanked,
   saveRanked,
   clearRanked,
+  formatHoleProgress,
+  extractCompletedHoles,
 } from '../src/golf/progress.js'
 
 function memoryStorage() {
@@ -25,9 +27,16 @@ function memoryStorage() {
 }
 
 const bump = { aim: 0, club: 5, power: 0.001, timing: 0, spin: 'none' }
+const altBump = { aim: 0.15, club: 5, power: 0.002, timing: 0, spin: 'none' }
 
-test('replayRankedProgress and reconcileRankedResume preserve mid-hole and server-verified progress', () => {
+test('progress helpers handle mid-hole resume, back-nine formatting, ticket/player binding, and blocked storage', () => {
   const course = rankedCourses.get('stock')
+  const backNine = rankedCourses.get('back')
+  const fullCourse = rankedCourses.get('full')
+  assert.equal(formatHoleProgress(course, 2), 'Hole 3 of 9')
+  assert.equal(formatHoleProgress(backNine, 2), 'Hole 12 (3 of 9)')
+  assert.equal(formatHoleProgress(fullCourse, 11), 'Hole 12 of 18')
+
   const winds = course.holes.map(() => ({ heading: 0.5, mph: 7 }))
   const hole1Shots = Array(12).fill(bump)
   const hole2Partial = [bump, bump]
@@ -38,17 +47,18 @@ test('replayRankedProgress and reconcileRankedResume preserve mid-hole and serve
   assert.equal(replayed.round.players[0].scores.length, 1)
   assert.equal(replayed.round.players[0].strokes, 2)
   assert.equal(replayed.holeStart, 12)
+  assert.equal(extractCompletedHoles(course, winds, [...hole1Shots, ...hole2Partial]).length, 1)
 
   // Matching ticket reconciles local mid-hole shots on top of server hole checkpoint
   const serverGame = { id: 'stock', ticket: 't-123', winds, shots: hole1Shots, completedHoles: 1 }
-  const localSave = { id: 'stock', ticket: 't-123', winds, shots: [...hole1Shots, ...hole2Partial] }
+  const localSave = { id: 'stock', ticket: 't-123', player: 'Alice', winds, shots: [...hole1Shots, ...hole2Partial] }
   const resumedLocal = reconcileRankedResume(course, serverGame, localSave)
   assert.equal(resumedLocal.source, 'local')
   assert.equal(resumedLocal.round.hole, 1)
   assert.equal(resumedLocal.round.players[0].strokes, 2)
   assert.equal(resumedLocal.game.shots.length, 14)
 
-  // Mismatched ticket or corrupted local shots fall back safely to server-verified hole checkpoint
+  // Mismatched ticket falls back safely to server-verified hole checkpoint
   const resumedServer = reconcileRankedResume(course, serverGame, {
     ...localSave,
     ticket: 'old-ticket',
@@ -58,68 +68,50 @@ test('replayRankedProgress and reconcileRankedResume preserve mid-hole and serve
   assert.equal(resumedServer.round.players[0].strokes, 0)
   assert.equal(resumedServer.game.shots.length, 12)
 
-  // Storage round-trip and expiry pruning
+  // Ticket-bound clear & player isolation (H7)
   const storage = memoryStorage()
-  assert.equal(saveRanked({ id: 'stock', ticket: 't-123', winds, shots: hole2Partial }, { storage, now: 1000 }), true)
-  const loaded = savedRanked('stock', { storage, now: 2000 })
-  assert.equal(loaded.ticket, 't-123')
-  assert.equal(loaded.shots.length, 2)
+  assert.equal(
+    saveRanked(
+      { id: 'stock', ticket: 't-new', player: 'Alice', winds, shots: hole2Partial, ackedHoles: 0 },
+      { storage, now: 1000 },
+    ),
+    true,
+  )
+  assert.equal(savedRanked('stock', { storage, now: 2000, player: 'Bob' }), null)
+  assert.equal(savedRanked('stock', { storage, now: 2000, player: 'Alice' }).ticket, 't-new')
+  // Clearing an older ticket must NOT wipe the newer active ticket
+  clearRanked('stock', { storage, ticket: 't-old' })
+  assert.equal(savedRanked('stock', { storage, now: 2000 }).ticket, 't-new')
+  clearRanked('stock', { storage, ticket: 't-new' })
+  assert.equal(savedRanked(null, { storage, now: 2000 }), null)
+
+  // Expiry pruning
+  saveRanked({ id: 'stock', ticket: 't-exp', winds, shots: hole2Partial }, { storage, now: 1000 })
   assert.equal(savedRanked('stock', { storage, now: 1000 + 8 * 86400000 }), null)
-  clearRanked('stock', { storage })
-  assert.equal(savedRanked(null, { storage }), null)
-})
 
-test('local Node rankings server checkpoints ranked holes and resumes cleanly to verified finish', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'rank-resume-'))
-  const host = createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
-  const url = await host.listen()
-  t.after(async () => {
-    await host.close()
-    rmSync(dataDir, { recursive: true, force: true })
-  })
-  async function api(path, body, token = '', status = 200) {
-    const res = await fetch(url + '/api/rankings/' + path, {
-      method: body ? 'POST' : 'GET',
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
-      body: JSON.stringify(body),
-    })
-    assert.equal(res.status, status, path + ' -> ' + res.status)
-    return res.json()
+  // Blocked storage / quota errors / corrupted JSON never throw (H6)
+  const blockedStorage = {
+    getItem() {
+      throw new DOMException('Blocked', 'SecurityError')
+    },
+    setItem() {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    },
+    removeItem() {
+      throw new DOMException('Blocked', 'SecurityError')
+    },
   }
+  assert.equal(savedRanked('stock', { storage: blockedStorage }), null)
+  assert.equal(saveRanked({ id: 'stock', ticket: 't-1', winds, shots: hole2Partial }, { storage: blockedStorage }), false)
+  assert.doesNotThrow(() => clearRanked('stock', { storage: blockedStorage }))
 
-  const { token } = await api('players', { name: 'Resumer' }, '', 201)
-  assert.equal((await api('stock', undefined, token)).activeRound, undefined)
-
-  // Start ranked round and complete hole 0
-  const started = await api('stock/start', {}, token)
-  const hole0Shots = Array(12).fill(bump)
-  await api('stock/hole', { ticket: started.ticket, index: 0, shots: hole0Shots }, token)
-
-  // Board GET now reports activeRound with completedHoles === 1
-  const board = await api('stock', undefined, token)
-  assert.deepEqual(board.activeRound, { completedHoles: 1, holes: 9 })
-
-  // Resume returns exact same ticket, winds, and verified hole 0 shots
-  const resumed = await api('stock/start', { resume: true }, token)
-  assert.equal(resumed.ticket, started.ticket)
-  assert.deepEqual(resumed.winds, started.winds)
-  assert.equal(resumed.completedHoles, 1)
-  assert.equal(resumed.shots.length, 12)
-
-  // Finish remaining 8 holes and verify full server replay succeeds
-  const allShots = [...resumed.shots, ...Array(8 * 12).fill(bump)]
-  const finished = await api('stock/finish', { ticket: resumed.ticket, shots: allShots, score: 108 }, token)
-  assert.equal(finished.score, 108)
-  assert.equal((await api('stock', undefined, token)).activeRound, undefined)
-  await api('stock/start', { resume: true }, token, 409)
+  const corruptStorage = memoryStorage()
+  corruptStorage.setItem('astralinks.ranked.v1', '{bad json')
+  assert.equal(savedRanked(null, { storage: corruptStorage }), null)
 })
 
-test('hosted Sites Worker checkpoints ranked holes and resumes cleanly with D1 parity', async (t) => {
-  const conn = new DatabaseSync(':memory:')
-  t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
-  const db = {
+function makeD1Shim(conn) {
+  return {
     prepare(sql) {
       return {
         bind(...args) {
@@ -144,36 +136,183 @@ test('hosted Sites Worker checkpoints ranked holes and resumes cleanly with D1 p
       }
     },
   }
-  let token = ''
-  async function api(path, body, status = 200) {
-    const response = await worker.fetch(
+}
+
+async function runBackendContract(label, createClient) {
+  test(label + ': enforces checkpoints, replacement protection, finish consistency, and concurrency', async (t) => {
+    const api = await createClient(t)
+    const { token } = await api('players', { name: 'ContractUser' }, '', 201)
+    assert.equal((await api('stock', undefined, token)).activeRound, undefined)
+
+    // 1. Start active round
+    const first = await api('stock/start', {}, token)
+    assert.ok(first.ticket)
+
+    // 2. B3: Server-enforced active-round replacement protection
+    const blockedStart = await api('stock/start', {}, token, 409)
+    assert.equal(blockedStart.code, 'active_round')
+    assert.deepEqual(blockedStart.activeRound, { completedHoles: 0, holes: 9, ticket: first.ticket })
+
+    const wrongDiscard = await api('stock/start', { discardTicket: 'wrong-ticket' }, token, 409)
+    assert.equal(wrongDiscard.code, 'active_round')
+
+    // Explicit matching discardTicket atomically replaces the active round
+    const started = await api('stock/start', { discardTicket: first.ticket }, token)
+    assert.notEqual(started.ticket, first.ticket)
+    // Discarded ticket is permanently rejected
+    await api('stock/hole', { ticket: first.ticket, index: 0, shots: Array(12).fill(bump) }, token, 409)
+
+    // 3. H1: Out-of-order hole checkpoint rejected before hole 0
+    const outOfOrder = await api('stock/hole', { ticket: started.ticket, index: 1, shots: Array(12).fill(bump) }, token, 409)
+    assert.equal(outOfOrder.code, 'out_of_order')
+
+    // 4. Accept hole 0 checkpoint and verify idempotent identical retry vs conflicting retry (B1)
+    const hole0Shots = Array(12).fill(bump)
+    const hole0Res = await api('stock/hole', { ticket: started.ticket, index: 0, shots: hole0Shots }, token)
+    assert.deepEqual(hole0Res.checkpoint, { index: 0, completedHoles: 1, holes: 9, acknowledged: true })
+
+    // Identical retry succeeds idempotently
+    const hole0Retry = await api('stock/hole', { ticket: started.ticket, index: 0, shots: hole0Shots }, token)
+    assert.equal(hole0Retry.checkpoint.completedHoles, 1)
+
+    // Conflicting shots for already-accepted hole 0 rejected with 409
+    const conflictingHole0 = await api(
+      'stock/hole',
+      { ticket: started.ticket, index: 0, shots: Array(12).fill(altBump) },
+      token,
+      409,
+    )
+    assert.equal(conflictingHole0.code, 'conflict')
+
+    // 5. Board GET & resume reflect verified checkpoint + ticket
+    const board = await api('stock', undefined, token)
+    assert.deepEqual(board.activeRound, { completedHoles: 1, holes: 9, ticket: started.ticket })
+
+    const resumed = await api('stock/start', { resume: true }, token)
+    assert.equal(resumed.ticket, started.ticket)
+    assert.deepEqual(resumed.winds, started.winds)
+    assert.equal(resumed.completedHoles, 1)
+    assert.equal(resumed.shots.length, 12)
+
+    // 6. B1: /finish contradicting accepted hole 0 history is rejected with 409
+    const tamperedShots = [...Array(12).fill(altBump), ...Array(8 * 12).fill(bump)]
+    const badFinish = await api(
+      'stock/finish',
+      { ticket: resumed.ticket, shots: tamperedShots, score: 108 },
+      token,
+      409,
+    )
+    assert.equal(badFinish.code, 'conflict')
+    // Active round still intact after rejected finish
+    assert.equal((await api('stock', undefined, token)).activeRound.ticket, started.ticket)
+
+    // 7. H2: Concurrent identical /finish -> idempotent/serialized, single board row, no corruption
+    const validShots = [...resumed.shots, ...Array(8 * 12).fill(bump)]
+    const [f1, f2] = await Promise.all([
+      api('stock/finish', { ticket: resumed.ticket, shots: validShots, score: 108 }, token, [200, 409]),
+      api('stock/finish', { ticket: resumed.ticket, shots: validShots, score: 108 }, token, [200, 409]),
+    ])
+    const winners = [f1, f2].filter((r) => r.score === 108)
+    assert.ok(winners.length >= 1, 'at least one concurrent finish must succeed')
+    assert.equal((await api('stock', undefined, token)).rows.length, 1)
+    // Post-finish /finish with conflicting shots is rejected with 409
+    await api('stock/finish', { ticket: resumed.ticket, shots: tamperedShots, score: 108 }, token, 409)
+
+    // 8. Post-finish invariants: no activeRound, resume returns 409 expired,
+    // matching hole replay is idempotent 200, conflicting hole is rejected 409 finished
+    assert.equal((await api('stock', undefined, token)).activeRound, undefined)
+    const expiredResume = await api('stock/start', { resume: true }, token, 409)
+    assert.equal(expiredResume.code, 'expired')
+
+    await api('stock/hole', { ticket: resumed.ticket, index: 0, shots: hole0Shots }, token, 200)
+    const postConflict = await api(
+      'stock/hole',
+      { ticket: resumed.ticket, index: 0, shots: Array(12).fill(altBump) },
+      token,
+      409,
+    )
+    assert.equal(postConflict.code, 'finished')
+  })
+}
+
+runBackendContract('Node SQLite rankings server', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'rank-contract-node-'))
+  const host = createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
+  const url = await host.listen()
+  t.after(async () => {
+    await host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  return async (path, body, token = '', status = 200) => {
+    const res = await fetch(url + '/api/rankings/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      body: JSON.stringify(body),
+    })
+    assert.ok([status].flat().includes(res.status), path + ' returned ' + res.status)
+    return res.json()
+  }
+})
+
+runBackendContract('Cloudflare Sites Worker D1', async (t) => {
+  const conn = new DatabaseSync(':memory:')
+  t.after(() => conn.close())
+  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
+  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  const db = makeD1Shim(conn)
+  return async (path, body, token = '', status = 200) => {
+    const res = await worker.fetch(
       new Request('https://example.org/api/rankings/' + path, {
         method: body ? 'POST' : 'GET',
         body: JSON.stringify(body),
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
       }),
       { DB: db },
     )
-    assert.equal(response.status, status, path + ' returned ' + response.status)
-    return response.json()
+    assert.ok([status].flat().includes(res.status), path + ' returned ' + res.status)
+    return res.json()
   }
+})
 
-  token = (await api('players', { name: 'WorkerResume' }, 201)).token
-  const started = await api('stock/start', {})
-  const hole0Shots = Array(12).fill(bump)
-  await api('stock/hole', { ticket: started.ticket, index: 0, shots: hole0Shots })
+test('Cloudflare Sites Worker D1 rejects stale revision races without partial hole writes (H2)', async (t) => {
+  const conn = new DatabaseSync(':memory:')
+  t.after(() => conn.close())
+  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
+  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  const baseDb = makeD1Shim(conn)
+  let injectRace = false
+  const racingDb = {
+    prepare: (sql) => baseDb.prepare(sql),
+    batch(list) {
+      if (injectRace) {
+        injectRace = false
+        // Simulate a concurrent request bumping rounds.revision right before commit
+        conn.prepare('UPDATE rounds SET revision = revision + 1').run()
+      }
+      return baseDb.batch(list)
+    },
+  }
+  async function api(path, body, token = '', status = 200) {
+    const res = await worker.fetch(
+      new Request('https://example.org/api/rankings/' + path, {
+        method: body ? 'POST' : 'GET',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      }),
+      { DB: racingDb },
+    )
+    assert.equal(res.status, status, path + ' returned ' + res.status)
+    return res.json()
+  }
+  const { token } = await api('players', { name: 'RaceGuard' }, '', 201)
+  const { ticket } = await api('stock/start', {}, token)
 
-  const board = await api('stock')
-  assert.deepEqual(board.activeRound, { completedHoles: 1, holes: 9 })
-
-  const resumed = await api('stock/start', { resume: true })
-  assert.equal(resumed.ticket, started.ticket)
-  assert.equal(resumed.completedHoles, 1)
-  assert.equal(resumed.shots.length, 12)
-
-  const allShots = [...resumed.shots, ...Array(8 * 12).fill(bump)]
-  const finished = await api('stock/finish', { ticket: resumed.ticket, shots: allShots, score: 108 })
-  assert.equal(finished.score, 108)
-  assert.equal((await api('stock')).activeRound, undefined)
-  await api('stock/start', { resume: true }, 409)
+  // Inject a competing revision bump right before the hole batch commits
+  injectRace = true
+  const raced = await api('stock/hole', { ticket, index: 0, shots: Array(12).fill(bump) }, token, 409)
+  assert.equal(raced.code, 'conflict')
+  // Zero partial writes on the hole leaderboard!
+  const holeBoard = await api('stock/hole?index=0', undefined, token)
+  assert.equal(holeBoard.rows.length, 0)
+  assert.equal(holeBoard.personal, undefined)
 })

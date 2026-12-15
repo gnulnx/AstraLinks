@@ -12,6 +12,8 @@ import {
   checkpointHole,
   dailyHoleResult,
   dailySwing,
+  evaluateFinishSubmission,
+  evaluateHoleSubmission,
   holeBoard,
   holeCounts,
   holePersonal,
@@ -20,7 +22,6 @@ import {
   publicGame,
   queryHoleIndex,
   rankedHole,
-  replayHole,
   topShotReel,
   topShots,
 } from './hole-rankings.js'
@@ -238,7 +239,7 @@ export function rankings(directory, clock = Date.now) {
     const personal = player && best(board, player.id)
     const existing = player ? gameFor(board, player.id) : null
     const active = daily && !personal && existing
-    const activeRound = !daily ? activeRankedSummary(existing, courses.get(board)) : null
+    const activeRound = !daily ? activeRankedSummary(existing, courses.get(board), true) : null
     res.json({
       rows,
       personal,
@@ -256,51 +257,118 @@ export function rankings(directory, clock = Date.now) {
       params: { id },
     } = req
     if (daily && req.body?.date !== board)
-      return res.status(409).json({ error: 'A new Daily Hole is ready. Reopen the board.' })
+      return res
+        .status(409)
+        .json({ error: 'A new Daily Hole is ready. Reopen the board.', code: 'expired' })
     const resume = !daily && req.body?.resume === true
-    const game = transaction(db, () => {
+    const discardTicket = !daily && typeof req.body?.discardTicket === 'string' ? req.body.discardTicket : null
+    const course = daily ? daily.course : courses.get(id)
+    const outcome = transaction(db, () => {
+      if (!query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token))
+        return { status: 401, body: { error: 'Open rankings and sign in again.', code: 'auth' } }
       query('DELETE FROM rounds WHERE updated<?').run(clock() - week)
       const existing = gameFor(board, player.id)
-      if (daily && existing) return existing
+      if (daily && existing) return { status: 200, body: publicGame(existing) }
+      const hasActive = Boolean(existing && !existing.done && !existing.result)
       if (resume) {
-        if (!existing || existing.done || existing.result) return null
-        return existing
+        if (!hasActive)
+          return { status: 409, body: { error: 'No active ranked round to resume.', code: 'expired' } }
+        return { status: 200, body: publicGame(existing) }
       }
-      const winds = daily ? [daily.wind] : courses.get(id).holes.map(newWind)
-      const next = { id, ticket: secret(), winds }
+      if (!daily && hasActive && discardTicket !== existing.ticket) {
+        return {
+          status: 409,
+          body: {
+            error: 'An active ranked round is already in progress on this course.',
+            code: 'active_round',
+            activeRound: activeRankedSummary(existing, course, true),
+          },
+        }
+      }
+      const winds = daily ? [daily.wind] : course.holes.map(newWind)
+      const next = { id, ticket: secret(), revision: secret(), winds }
       if (daily) {
         next.date = board
         next.round = { ...newRound(daily.course), wind: daily.wind }
       }
       save(board, player.id, next)
-      return next
+      return { status: 200, body: publicGame(next) }
     })
-    if (!game) return res.status(409).json({ error: 'No active ranked round to resume.' })
-    res.json(publicGame(game))
+    res.status(outcome.status).json(outcome.body)
   })
-  const expired = (res) => res.status(409).json({ error: 'Round expired. Reopen the board.' })
+  const expired = (res) =>
+    res.status(409).json({ error: 'Round expired. Reopen the board.', code: 'expired' })
   router.post('/:id/hole', (req, res) => {
     const { board, daily, player } = req
     const { index, ticket, shots } = req.body || {}
     const hole = rankedHole(req.params.id, index, daily)
-    if (!hole || daily) return res.status(404).json({ error: 'Unknown hole.' })
-    const game = gameFor(board, player.id)
-    if (!game || game.ticket !== ticket) return expired(res)
-    const result = replayHole(hole.hole, game.winds?.[index], shots)
-    if (!result) return res.status(422).json({ error: 'Hole could not be verified.' })
-    const response = transaction(db, () => {
-      // A second host process may have started a new round during replay.
+    if (!hole || daily) return res.status(404).json({ error: 'Unknown hole.', code: 'invalid' })
+    const course = courses.get(board)
+    const snapshot = gameFor(board, player.id)
+    if (!snapshot || snapshot.ticket !== ticket) return expired(res)
+    const evalResult = evaluateHoleSubmission(snapshot, course, hole, index, shots)
+    if (!evalResult.ok) {
+      return res.status(evalResult.status).json({
+        error: evalResult.error,
+        code: evalResult.code,
+        ...(evalResult.completedHoles !== undefined ? { completedHoles: evalResult.completedHoles } : {}),
+      })
+    }
+    const expectedRevision = snapshot.revision ?? null
+    const outcome = transaction(db, () => {
+      if (!query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token))
+        return { status: 401, body: { error: 'Open rankings and sign in again.', code: 'auth' } }
       const fresh = gameFor(board, player.id)
-      if (
-        fresh?.ticket !== ticket ||
-        !query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token)
-      ) return
-      recordHole(hole.key, player, result)
-      if (checkpointHole(fresh, index, shots)) save(board, player.id, fresh)
-      return readHole(hole.key, player)
+      if (!fresh || fresh.ticket !== ticket)
+        return { status: 409, body: { error: 'Round expired. Reopen the board.', code: 'expired' } }
+      const freshRevision = fresh.revision ?? null
+      if (!evalResult.idempotent) {
+        if (freshRevision !== expectedRevision) {
+          return {
+            status: 409,
+            body: { error: 'This round changed in another tab. Reopen the board.', code: 'conflict' },
+          }
+        }
+        const recheck = evaluateHoleSubmission(fresh, course, hole, index, shots)
+        if (!recheck.ok) {
+          return {
+            status: recheck.status,
+            body: {
+              error: recheck.error,
+              code: recheck.code,
+              ...(recheck.completedHoles !== undefined ? { completedHoles: recheck.completedHoles } : {}),
+            },
+          }
+        }
+        if (!recheck.idempotent) {
+          if (!checkpointHole(fresh, index, recheck.cleanShots)) {
+            return {
+              status: 409,
+              body: { error: 'This round changed in another tab. Reopen the board.', code: 'conflict' },
+            }
+          }
+          fresh.revision = secret()
+          save(board, player.id, fresh)
+          recordHole(hole.key, player, recheck.result)
+        }
+      } else if (evalResult.finished) {
+        // Legitimate delayed hole submission matching the finished round's verified shots.
+        recordHole(hole.key, player, evalResult.result)
+      }
+      return {
+        status: 200,
+        body: {
+          ...readHole(hole.key, player),
+          checkpoint: {
+            index,
+            completedHoles: fresh.completedHoles ?? evalResult.completedHoles ?? course.holes.length,
+            holes: course.holes.length,
+            acknowledged: true,
+          },
+        },
+      }
     })
-    if (!response) return expired(res)
-    res.json(response)
+    res.status(outcome.status).json(outcome.body)
   })
   // A daily attempt advances one accepted swing at a time. Retries can only
   // replay the last acknowledgement, never replace an earlier swing.
@@ -328,18 +396,43 @@ export function rankings(directory, clock = Date.now) {
   })
   router.post('/:id/finish', (req, res) => {
     const { board, player } = req
-    const game = gameFor(board, player.id)
-    if (!game || req.daily || game.ticket !== req.body?.ticket) return expired(res)
-    if (game.result) return res.json(game.result)
-    const score = replay(courses.get(board), game.winds, req.body.shots)
-    if (!score || score !== req.body.score)
-      return res.status(422).json({ error: 'Score could not be verified.' })
-    transaction(db, () => {
-      game.result = record(board, player.id, score)
-      delete game.holeShots
-      save(board, player.id, game)
+    if (req.daily) return expired(res)
+    const ticket = req.body?.ticket
+    const course = courses.get(board)
+    const snapshot = gameFor(board, player.id)
+    if (!snapshot || snapshot.ticket !== ticket) return expired(res)
+    const evalResult = evaluateFinishSubmission(snapshot, course, req.body?.shots, req.body?.score)
+    if (!evalResult.ok)
+      return res.status(evalResult.status).json({ error: evalResult.error, code: evalResult.code })
+    if (evalResult.idempotent && snapshot.result) return res.json(snapshot.result)
+    const expectedRevision = snapshot.revision ?? null
+    const outcome = transaction(db, () => {
+      if (!query('SELECT id FROM players WHERE id=? AND token=?').get(player.id, player.token))
+        return { status: 401, body: { error: 'Open rankings and sign in again.', code: 'auth' } }
+      const fresh = gameFor(board, player.id)
+      if (!fresh || fresh.ticket !== ticket)
+        return { status: 409, body: { error: 'Round expired. Reopen the board.', code: 'expired' } }
+      if (fresh.result) {
+        const recheck = evaluateFinishSubmission(fresh, course, req.body?.shots, req.body?.score)
+        if (!recheck.ok) return { status: recheck.status, body: { error: recheck.error, code: recheck.code } }
+        return { status: 200, body: fresh.result }
+      }
+      if ((fresh.revision ?? null) !== expectedRevision) {
+        return {
+          status: 409,
+          body: { error: 'This round changed in another tab. Reopen the board.', code: 'conflict' },
+        }
+      }
+      fresh.holeShots = evalResult.holeShots
+      fresh.completedHoles = course.holes.length
+      fresh.finalScore = evalResult.score
+      fresh.done = true
+      fresh.revision = secret()
+      fresh.result = record(board, player.id, evalResult.score)
+      save(board, player.id, fresh)
+      return { status: 200, body: fresh.result }
     })
-    res.json(game.result)
+    res.status(outcome.status).json(outcome.body)
   })
   // Reject bad request bodies with a JSON error instead of Express's default
   // handler, which logs a stack trace for every malformed client request.

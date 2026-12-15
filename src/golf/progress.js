@@ -1,14 +1,33 @@
-import { validCourse, rankedCourses } from './course.js'
+import { validCourse, rankedCourses, holeNumber } from './course.js'
 import { newRound, nextHole, takeShot } from './round.js'
 
 const key = 'astralinks.solo.v1'
 const rankedKey = 'astralinks.ranked.v1'
 const RANKED_MAX_AGE_MS = 7 * 86400000
 
-// One local solo slot, separate from online seats, daily and ranked attempts.
-export function savedSolo() {
+// Guarded storage lookup: never throws SecurityError when storage is blocked.
+export function safeStorage(explicit) {
+  if (explicit !== undefined) return explicit
   try {
-    const saved = JSON.parse(localStorage.getItem(key))
+    return typeof globalThis !== 'undefined' ? globalThis.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function formatHoleProgress(course, holeIndex) {
+  const routed = holeNumber(course, holeIndex)
+  const total = course.holes.length
+  const step = holeIndex + 1
+  return routed === step ? `Hole ${routed} of ${total}` : `Hole ${routed} (${step} of ${total})`
+}
+
+// One local solo slot, separate from online seats, daily and ranked attempts.
+export function savedSolo(explicitStorage) {
+  try {
+    const storage = safeStorage(explicitStorage)
+    if (!storage) return
+    const saved = JSON.parse(storage.getItem(key))
     if (!saved || !validCourse(saved.course) || !Array.isArray(saved.round?.winds)) return
     const { round, course } = saved
     const p = round.players[0]
@@ -23,10 +42,13 @@ export function savedSolo() {
     return saved
   } catch {}
 }
-export function saveSolo(course, round) {
+
+export function saveSolo(course, round, explicitStorage) {
   try {
-    if (round.stage === 'finished') localStorage.removeItem(key)
-    else localStorage.setItem(key, JSON.stringify({ course, round }))
+    const storage = safeStorage(explicitStorage)
+    if (!storage) return false
+    if (round.stage === 'finished') storage.removeItem(key)
+    else storage.setItem(key, JSON.stringify({ course, round }))
     return true
   } catch {
     return false
@@ -51,20 +73,36 @@ function validShot(shot) {
   )
 }
 
-// Deterministically reconstruct an in-progress ranked round from its wind schedule and shot log.
-// Never trusts raw client coordinates or stroke counts.
+function cleanShot(shot) {
+  return {
+    aim: shot.aim,
+    club: shot.club,
+    power: shot.power,
+    timing: shot.timing,
+    spin: shot.spin ?? 'none',
+  }
+}
+
+// Deterministically reconstruct an in-progress ranked round from its wind schedule and shot log,
+// along with each completed hole's shot slice for ordered checkpoint synchronization.
 export function replayRankedProgress(course, winds, shots = []) {
   if (!course || !validWinds(winds, course.holes.length) || !Array.isArray(shots)) return null
   if (shots.length > 12 * course.holes.length) return null
   const round = newRound(course)
   round.wind = winds[0]
   let holeStart = 0
+  const completedHoleShots = []
+  let currentHole = []
   for (let i = 0; i < shots.length; i++) {
-    const shot = shots[i]
-    if (!validShot(shot)) return null
+    const raw = shots[i]
+    if (!validShot(raw)) return null
+    const shot = cleanShot(raw)
     round.wind = winds[round.hole]
     if (!takeShot(course, round, shot)) return null
+    currentHole.push(shot)
     if (round.stage === 'card') {
+      completedHoleShots.push(currentHole)
+      currentHole = []
       nextHole(course, round)
       if (round.stage === 'play') {
         round.wind = winds[round.hole]
@@ -72,7 +110,12 @@ export function replayRankedProgress(course, winds, shots = []) {
       }
     }
   }
-  return { round, holeStart }
+  return { round, holeStart, completedHoleShots }
+}
+
+export function extractCompletedHoles(course, winds, shots = []) {
+  const replayed = replayRankedProgress(course, winds, shots)
+  return replayed ? replayed.completedHoleShots : []
 }
 
 function shotsMatchPrefix(shots, prefix) {
@@ -95,10 +138,11 @@ function shotsMatchPrefix(shots, prefix) {
   return true
 }
 
-// Reconcile server-checkpointed ranked game state with optional local mid-hole progress.
+// Reconcile server-checkpointed ranked game state with optional local mid-hole / unacked progress.
 export function reconcileRankedResume(course, serverGame, localSave = null) {
   if (!course || !serverGame || !validWinds(serverGame.winds, course.holes.length)) return null
   const serverShots = Array.isArray(serverGame.shots) ? serverGame.shots : []
+  const ackedHoles = Number.isInteger(serverGame.completedHoles) ? serverGame.completedHoles : 0
   if (
     localSave &&
     localSave.id === serverGame.id &&
@@ -112,8 +156,10 @@ export function reconcileRankedResume(course, serverGame, localSave = null) {
       return {
         game: {
           ...serverGame,
-          shots: localSave.shots.slice(),
+          shots: localSave.shots.map(cleanShot),
           holeStart: replayed.holeStart,
+          ackedHoles,
+          pendingHoleShots: replayed.completedHoleShots,
         },
         round: replayed.round,
         source: 'local',
@@ -125,15 +171,18 @@ export function reconcileRankedResume(course, serverGame, localSave = null) {
   return {
     game: {
       ...serverGame,
-      shots: serverShots.slice(),
+      shots: serverShots.map(cleanShot),
       holeStart: replayed.holeStart,
+      ackedHoles,
+      pendingHoleShots: replayed.completedHoleShots,
     },
     round: replayed.round,
     source: serverShots.length ? 'server' : 'fresh',
   }
 }
 
-function readRankedMap(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+function readRankedMap(explicitStorage) {
+  const storage = safeStorage(explicitStorage)
   if (!storage) return {}
   try {
     const raw = JSON.parse(storage.getItem(rankedKey))
@@ -144,7 +193,8 @@ function readRankedMap(storage = typeof localStorage !== 'undefined' ? localStor
   }
 }
 
-function writeRankedMap(map, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+function writeRankedMap(map, explicitStorage) {
+  const storage = safeStorage(explicitStorage)
   if (!storage) return false
   try {
     if (!Object.keys(map).length) storage.removeItem(rankedKey)
@@ -155,10 +205,7 @@ function writeRankedMap(map, storage = typeof localStorage !== 'undefined' ? loc
   }
 }
 
-export function savedRanked(
-  courseId = null,
-  { storage = typeof localStorage !== 'undefined' ? localStorage : null, now = Date.now() } = {},
-) {
+export function savedRanked(courseId = null, { storage, now = Date.now(), player = null } = {}) {
   const map = readRankedMap(storage)
   const valid = []
   let pruned = false
@@ -184,15 +231,19 @@ export function savedRanked(
       pruned = true
       continue
     }
+    if (player && entry.player && entry.player !== player) continue
     valid.push({
       id,
       course,
       ticket: entry.ticket,
+      player: entry.player || null,
       winds: entry.winds,
       shots: entry.shots,
       hole: replayed.round.hole,
       stage: replayed.round.stage,
       holeStart: replayed.holeStart,
+      ackedHoles: Number.isInteger(entry.ackedHoles) ? entry.ackedHoles : 0,
+      completedHoles: replayed.completedHoleShots.length,
       savedAt: entry.savedAt || 0,
     })
   }
@@ -202,36 +253,28 @@ export function savedRanked(
   return valid[0] || null
 }
 
-export function saveRanked(
-  ranked,
-  { storage = typeof localStorage !== 'undefined' ? localStorage : null, now = Date.now() } = {},
-) {
+export function saveRanked(ranked, { storage, now = Date.now() } = {}) {
   if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
+  if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
   if (!Array.isArray(ranked.shots) || !ranked.shots.length) return false
   const map = readRankedMap(storage)
   map[ranked.id] = {
     id: ranked.id,
     ticket: ranked.ticket,
+    ...(typeof ranked.player === 'string' && ranked.player ? { player: ranked.player } : {}),
     winds: ranked.winds,
-    shots: ranked.shots.map((s) => ({
-      aim: s.aim,
-      club: s.club,
-      power: s.power,
-      timing: s.timing,
-      spin: s.spin ?? 'none',
-    })),
+    shots: ranked.shots.map(cleanShot),
+    ackedHoles: Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0,
     savedAt: now,
   }
   return writeRankedMap(map, storage)
 }
 
-export function clearRanked(
-  courseId = null,
-  { storage = typeof localStorage !== 'undefined' ? localStorage : null } = {},
-) {
+export function clearRanked(courseId = null, { ticket = null, storage } = {}) {
   const map = readRankedMap(storage)
   if (courseId) {
     if (!(courseId in map)) return true
+    if (ticket && map[courseId]?.ticket !== ticket) return true
     delete map[courseId]
     return writeRankedMap(map, storage)
   }
