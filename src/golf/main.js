@@ -774,7 +774,7 @@ function animate(now) {
       flyover = Math.max(0, progress)
     }
   }
-  if (reading && !flight) chart.animate(now)
+  if (reading && !flight) chart.animate()
   const swingActive = Boolean(swingState)
   const animating = Boolean(flight || flyoverStart !== null)
   const decision = renderGuard.shouldRender3D(now, {
