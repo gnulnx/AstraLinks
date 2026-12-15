@@ -134,3 +134,20 @@ test('the phone radar and toolbar cannot hide a crosswind chip on Whale’s Back
     }
   }
 })
+
+test('the downswing and contact clear the bottom panel before it disappears', () => {
+  const width = 390,
+    height = 782
+  const controls = { top: 668 }
+  const f = fixture(tidelineFull.holes[15], { x: 30, z: -494 }, 0.17, 6, 0)
+  const readHud = () => hudBounds({ left: 0, top: 62, width, height }, [], controls)
+  const view = planChip(f.hole, f.height, f.shot, width / height, readHud)
+  const p = f.shot.from
+  const ball = new Vector3(p.x, f.height(p.x, p.z) + 0.089, p.z)
+  const camera = new PerspectiveCamera(view.fov, width / height, 0.045, 3200)
+  camera.position.copy(view.eye)
+  camera.lookAt(chipFocus(new Vector3(), view, ball, -1))
+  camera.updateMatrixWorld()
+  const screenY = 62 + ((1 - ball.project(camera).y) * height) / 2
+  assert.ok(screenY < controls.top - 20)
+})

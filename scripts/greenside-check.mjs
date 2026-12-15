@@ -106,7 +106,9 @@ const screens = [
 ]
 function verify(hole, height, shot, { width, pixels, panels }, label) {
   const aspect = width / pixels
-  const hud = hudBounds({ left: 0, top: 0, width, height: pixels }, panels)
+  const hud = hudBounds({ left: 0, top: 0, width, height: pixels }, panels, {
+    top: pixels - (width === 390 ? 175 : 155),
+  })
   const start = performance.now()
   const view = planChip(hole, height, shot, aspect, () => hud)
   times.push(performance.now() - start)
@@ -124,6 +126,7 @@ function verify(hole, height, shot, { width, pixels, panels }, label) {
     camera.lookAt(chipFocus(focus, view, point, ms))
     camera.updateMatrixWorld()
     projected.copy(point).project(camera)
+    if (i === 0) assert.ok(projected.y >= hud.minY - 1e-6, label + ' behind swing panel')
     const x = ((projected.x + 1) * width) / 2,
       y = ((1 - projected.y) * pixels) / 2
     for (const rect of panels) {

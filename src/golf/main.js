@@ -331,7 +331,7 @@ function playingSurface() {
       hudBounds($('world').getBoundingClientRect(), [
         $('mapPanel').getBoundingClientRect(),
         $('game').querySelector('.gameTop').getBoundingClientRect(),
-      ]),
+      ], $('game').querySelector('.controls').getBoundingClientRect()),
     )
     scene.applyQuality(renderGuard.tier())
   } catch (e) {

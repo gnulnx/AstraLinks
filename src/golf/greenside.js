@@ -30,9 +30,13 @@ export function ballCenter(out, ball, ground, air, elapsed) {
 }
 
 export function chipFocus(out, view, ball, elapsed) {
-  if (view.track) return out.copy(ball).lerp(view.target, view.track)
-  out.copy(view.target)
-  out.y += smoothstep(elapsed, 80, 740)
+  const rise = smoothstep(elapsed, 80, 740)
+  if (view.track) out.copy(ball).lerp(view.target, view.track)
+  else {
+    out.copy(view.target)
+    out.y += rise
+  }
+  if (view.addressDrop) out.y -= view.addressDrop * (1 - rise)
   return out
 }
 
@@ -50,18 +54,20 @@ function clear(height, eye, point) {
 
 // Convert screen rectangles to camera coordinates once per plan. Leave a
 // ball-width margin around the controls for motion between sampled frames.
-export function hudBounds(canvas, panels) {
-  return panels.map(({ left, right, top, bottom }) => ({
+export function hudBounds(canvas, panels, controls) {
+  const minY = controls ? Math.min(0, 1 - (2 * (controls.top - canvas.top - 24)) / canvas.height) : -1
+  const obstacles = panels.map(({ left, right, top, bottom }) => ({
     left: (2 * (left - canvas.left - 14)) / canvas.width - 1,
     right: (2 * (right - canvas.left + 14)) / canvas.width - 1,
     top: 1 - (2 * (top - canvas.top - 14)) / canvas.height,
     bottom: 1 - (2 * (bottom - canvas.top + 14)) / canvas.height,
   }))
+  return { obstacles, minY }
 }
 
 export function planChip(hole, height, shot, aspect, readHud) {
   if (!isGreensideChip(hole, shot)) return null
-  const hud = readHud?.() ?? []
+  const { obstacles = [], minY = -1 } = readHud?.() ?? {}
   const { from, address = shot.aim, air } = shot
   const { pin } = hole
   const ground = height(from.x, from.z)
@@ -85,13 +91,29 @@ export function planChip(hole, height, shot, aspect, readHud) {
       Math.abs(x) <= 0.91 &&
       Math.abs(y) <= 0.91 &&
       Math.abs(z) <= 1 &&
-      !hud.some((rect) => x >= rect.left && x <= rect.right && y >= rect.bottom && y <= rect.top)
+      !obstacles.some((rect) => x >= rect.left && x <= rect.right && y >= rect.bottom && y <= rect.top)
     )
   }
   function usable(view, includePin = true) {
     camera.position.copy(view.eye)
     camera.fov = view.fov
     camera.updateProjectionMatrix()
+    // The swing panel disappears on contact. Start with the ball above it,
+    // then release the extra tilt with the same gentle lift as the shot.
+    if (minY > -1) {
+      const start = frames[0].point
+      const focus = chipFocus(vector, view, start, 0)
+      const span = distance(view.eye, focus)
+      const pitch = Math.atan2(view.eye.y - focus.y, span)
+      camera.lookAt(focus)
+      camera.updateMatrixWorld()
+      const y = vector.copy(start).project(camera).y
+      if (y < minY) {
+        const tan = Math.tan(MathUtils.degToRad(view.fov / 2))
+        const tilt = Math.atan(minY * tan) - Math.atan(y * tan)
+        view.addressDrop = span * (Math.tan(pitch + tilt) - Math.tan(pitch))
+      }
+    }
     for (const { ms, point } of frames) {
       camera.lookAt(chipFocus(vector, view, point, ms))
       camera.updateMatrixWorld()
