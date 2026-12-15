@@ -81,6 +81,7 @@ async function measureHole(context, layout, maxTris) {
         const snap = window.__astralinksPerf.snapshot()
         return snap.frames.length >= 12 && snap.triangles > 0
       },
+      null,
       { timeout: 30000 },
     )
     for (let i = 0; i < 6; i++) {
@@ -92,6 +93,7 @@ async function measureHole(context, layout, maxTris) {
         const snap = window.__astralinksPerf.snapshot()
         return snap.frames.length >= 25 && snap.renderGuardArmed === true
       },
+      null,
       { timeout: 30000 },
     )
 
@@ -188,17 +190,28 @@ async function measureHole(context, layout, maxTris) {
       `${layout}: expected swing-guard to actually skip 3D frames during downswing, got ${swingGuardSkipped}`,
     )
 
+    // Wait for first downswing sweep to finish and return cleanly to idle before starting screenshot sweep.
+    await page.waitForFunction(
+      () => document.getElementById('swingMeter').dataset.phase === 'idle',
+      null,
+      { timeout: 5000 },
+    )
+
     // H13: Prove actual browser compositor frame presentation under SwiftShader by taking two real
     // #swingMeter PNG screenshots during a live stressed downswing sweep and asserting pixels change.
     await waitForSettledRaf(page)
-    await page.mouse.down()
-    await page.mouse.up()
+    await page.click('#swing')
     await waitForPowerReady(page)
-    await page.waitForTimeout(220)
-    await page.mouse.down()
-    await page.mouse.up()
+    assert.equal(
+      await page.locator('#swingMeter').getAttribute('data-phase'),
+      'power',
+      `${layout}: expected power phase before compositor screenshot strike`,
+    )
+    await page.waitForTimeout(200)
+    await page.click('#swing')
     await page.waitForFunction(
       () => document.getElementById('swingMeter').dataset.phase === 'strike',
+      null,
       { polling: 'raf', timeout: 5000 },
     )
     const earlyMeterPng = await page.locator('#swingMeter').screenshot()
@@ -211,6 +224,7 @@ async function measureHole(context, layout, maxTris) {
     )
     await page.waitForFunction(
       () => document.getElementById('swingMeter').dataset.phase === 'idle',
+      null,
       { timeout: 5000 },
     )
     assert.ok(
@@ -290,6 +304,7 @@ async function measureHole(context, layout, maxTris) {
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
         return Number.isFinite(pct) && pct <= 20.6
       },
+      null,
       { polling: 'raf', timeout: 5000 },
     )
     await page.keyboard.press('Space')
@@ -303,6 +318,7 @@ async function measureHole(context, layout, maxTris) {
 
     await page.waitForFunction(
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
+      null,
       { timeout: 10000 },
     )
     // Wait for ball to settle and assert EXACTLY Stroke 2 AND Clean strike (within ±29ms perfect window!)
@@ -310,6 +326,7 @@ async function measureHole(context, layout, maxTris) {
       () =>
         document.getElementById('ownership').textContent !== 'BALL IN PLAY' &&
         !document.getElementById('modal').open,
+      null,
       { timeout: 25000 },
     )
     const afterStats = await page.textContent('#shotStats')
@@ -356,6 +373,7 @@ async function measureHole(context, layout, maxTris) {
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
         return Number.isFinite(pct) && pct <= 20.6
       },
+      null,
       { polling: 'raf', timeout: 5000 },
     )
     await page.touchscreen.tap(tx, ty)
@@ -366,12 +384,14 @@ async function measureHole(context, layout, maxTris) {
     )
     await page.waitForFunction(
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
+      null,
       { timeout: 10000 },
     )
     await page.waitForFunction(
       () =>
         document.getElementById('ownership').textContent !== 'BALL IN PLAY' &&
         !document.getElementById('modal').open,
+      null,
       { timeout: 25000 },
     )
     const afterTouchStats = await page.textContent('#shotStats')
@@ -454,10 +474,12 @@ async function checkRefreshRecovery(context) {
       })
       await page.waitForFunction(
         () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
+        null,
         { timeout: 10000 },
       )
       await page.waitForFunction(
         () => document.getElementById('ownership').textContent !== 'BALL IN PLAY',
+        null,
         { timeout: 20000 },
       )
     }
@@ -517,6 +539,7 @@ async function checkRefreshRecovery(context) {
     await page.click('#resumeRanked')
     await page.waitForFunction(
       () => /Temporary server maintenance/.test(document.getElementById('message').textContent),
+      null,
       { timeout: 10000 },
     )
     // Local ranked save MUST still be intact and #resumeRanked MUST stay visible for retry!
