@@ -222,7 +222,7 @@ export async function rankings(request, db, route) {
     const hasActive = Boolean(unexpired && parsed && !parsed.done && !parsed.result)
     if (body.resume === true) {
       if (!hasActive) return fail('No active ranked round to resume.', 409, { code: 'expired', name: player.name })
-      return reply(publicGame(parsed))
+      return reply({ ...publicGame(parsed), name: player.name })
     }
     const discardTicket = typeof body.discardTicket === 'string' ? body.discardTicket : null
     if (hasActive && discardTicket !== parsed.ticket) {
@@ -260,7 +260,7 @@ export async function rankings(request, db, route) {
         }
         return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
       }
-      return reply(publicGame(JSON.parse(inserted.game)))
+      return reply({ ...publicGame(JSON.parse(inserted.game)), name: player.name })
     }
     const replaced = hasActive
       ? await sql(
@@ -290,7 +290,7 @@ export async function rankings(request, db, route) {
         ).first()
     if (!replaced)
       return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
-    return reply(publicGame(JSON.parse(replaced.game)))
+    return reply({ ...publicGame(JSON.parse(replaced.game)), name: player.name })
   }
   const current = await get()
   if (!current) return expired()

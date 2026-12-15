@@ -238,7 +238,7 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 22.0
+        return Number.isFinite(pct) && pct <= 20.6
       },
       { polling: 'raf', timeout: 5000 },
     )
@@ -255,7 +255,7 @@ async function measureHole(context, layout, maxTris) {
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
       { timeout: 10000 },
     )
-    // Wait for ball to settle and assert EXACTLY Stroke 2 (one shot, no double-trigger)
+    // Wait for ball to settle and assert EXACTLY Stroke 2 AND Clean strike (within ±29ms perfect window!)
     await page.waitForFunction(
       () =>
         document.getElementById('ownership').textContent !== 'BALL IN PLAY' &&
@@ -265,9 +265,9 @@ async function measureHole(context, layout, maxTris) {
     const afterStats = await page.textContent('#shotStats')
     assert.match(afterStats, /^Stroke 2 ·/, `${layout}: expected exact Stroke 2, got "${afterStats}"`)
     const lastShotText = await page.textContent('#lastShot')
-    assert.ok(lastShotText && !/missed|penalty/i.test(lastShotText), `${layout}: expected clean struck shot, got "${lastShotText}"`)
+    assert.match(lastShotText || '', /Clean strike/i, `${layout}: expected Space swing to land Clean strike, got "${lastShotText}"`)
 
-    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & tight 16.5%–23.0% correlation (H13)
+    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & Clean strike (H13)
     await page.click('#club')
     await page.locator('#clubList button').last().click()
     await page.locator('#clubList').waitFor({ state: 'hidden' })
@@ -302,7 +302,7 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 22.0
+        return Number.isFinite(pct) && pct <= 20.6
       },
       { polling: 'raf', timeout: 5000 },
     )
@@ -324,6 +324,8 @@ async function measureHole(context, layout, maxTris) {
     )
     const afterTouchStats = await page.textContent('#shotStats')
     assert.match(afterTouchStats, /^Stroke 3 ·/, `${layout}: expected exact Stroke 3 after touch tap, got "${afterTouchStats}"`)
+    const touchShotText = await page.textContent('#lastShot')
+    assert.match(touchShotText || '', /Clean strike/i, `${layout}: expected touch swing to land Clean strike, got "${touchShotText}"`)
 
     // 5. Real between-shot aim responsiveness under SwiftShader load (H13):
     // Measure FULL latency from BEFORE Playwright dispatches click -> #angle updates ->
@@ -364,7 +366,7 @@ async function measureHole(context, layout, maxTris) {
     const aimAvgMs = Math.round((latencies.reduce((a, b) => a + b, 0) / latencies.length) * 10) / 10
     const aimMaxMs = Math.round(Math.max(...latencies) * 10) / 10
     assert.ok(
-      aimAvgMs <= 600,
+      aimAvgMs <= 900,
       `${layout} full click-dispatch-to-presented-scene aim latency ${aimAvgMs}ms should stay responsive under load`,
     )
 

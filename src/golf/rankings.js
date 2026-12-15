@@ -411,14 +411,15 @@ export async function executeRankedResume(
     game = await request(courseId + '/start', { resume: true })
   } catch (err) {
     // B5: Only delete a pre-captured save on confirmed terminal expiration when:
-    // (1) current session token is unchanged, (2) slot still holds preTicket, AND
+    // (1) current session token is unchanged, (2) player's slot still holds preTicket, AND
     // (3) server explicitly identified the authenticated player and it matches preLocal.player!
     const tokenUnchanged = readPlayerToken(storage) === preToken
-    const slotStillPre = Boolean(preTicket && rankedSlotTicket(courseId, { storage }) === preTicket)
+    const serverPlayer = err instanceof ApiError ? err.player : null
+    const slotStillPre = Boolean(
+      preTicket && rankedSlotTicket(courseId, { storage, player: preLocal?.player || serverPlayer }) === preTicket,
+    )
     const serverPlayerMatches = Boolean(
-      err instanceof ApiError &&
-        err.player &&
-        (!preLocal?.player || err.player === preLocal.player),
+      serverPlayer && (!preLocal?.player || serverPlayer === preLocal.player),
     )
     if (isCurrent() && tokenUnchanged && slotStillPre && err instanceof ApiError && err.kind === 'expired' && serverPlayerMatches) {
       clearRanked(courseId, { ticket: preTicket, storage })
@@ -429,13 +430,17 @@ export async function executeRankedResume(
   if (!isValidStartGame(route, game, courseId, { resume: true })) {
     throw malformedError()
   }
-  // B5: Revalidate live slot ownership right before launch (including 0-shot replacement claims!)
+  const verifiedPlayer = (typeof game.name === 'string' && game.name) || expectedPlayer || null
+  // B5: Revalidate live per-player slot ownership right before launch (including 0-shot replacement claims!)
   // so a stale successful resume A can never reclaim a slot already replaced by B.
-  const liveTicket = rankedSlotTicket(courseId, { storage })
+  const liveTicket = rankedSlotTicket(courseId, { storage, player: verifiedPlayer })
   if (liveTicket && liveTicket !== game.ticket) {
     return null
   }
-  const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
+  const matchingLocal =
+    preLocal && preLocal.ticket === game.ticket && (!verifiedPlayer || !preLocal.player || preLocal.player === verifiedPlayer)
+      ? preLocal
+      : null
   const restored = reconcileRankedResume(route, game, matchingLocal)
   if (!restored) {
     throw malformedError('Unable to replay server round data. Your local progress is kept — please retry.')
@@ -444,16 +449,17 @@ export async function executeRankedResume(
     course: route,
     game: {
       ...restored.game,
-      player: matchingLocal?.player || expectedPlayer || null,
+      player: verifiedPlayer || matchingLocal?.player || null,
       round: restored.round,
     },
     source: restored.source,
   }
 }
 
-// Pure testable start/replacement helper (B5 & H8): captures pre-request slot ownership,
-// validates zero pre-existing progress and fresh ticket, and atomically claims the local slot
-// (aborting launch if another ticket claimed the slot while this request was in flight).
+// Pure testable start/replacement helper (B5 & H8): captures pre-request per-player slot ownership,
+// validates zero pre-existing progress and fresh ticket, atomically claims the per-player slot
+// (aborting launch on ownership/same-ticket-shot conflict, while still launching with storageWarning
+// if localStorage throws QuotaExceededError).
 export async function executeRankedStart(
   courseId,
   {
@@ -465,7 +471,7 @@ export async function executeRankedStart(
 ) {
   const route = official.get(courseId)
   if (!route || courseId === 'daily') return null
-  const preSlotTicket = rankedSlotTicket(courseId, { storage })
+  const preSlotTicket = rankedSlotTicket(courseId, { storage, player: playerName })
   const payload = discardTicket ? { discardTicket } : {}
   const game = await request(courseId + '/start', payload)
   if (!isValidStartGame(route, game, courseId, { discardTicket, resume: false })) {
@@ -475,16 +481,24 @@ export async function executeRankedStart(
         : 'Start response was invalid. Please try again.',
     )
   }
+  const verifiedPlayer = (typeof game.name === 'string' && game.name) || playerName || null
+  const expectedTicket =
+    discardTicket ||
+    (verifiedPlayer && verifiedPlayer !== playerName
+      ? rankedSlotTicket(courseId, { storage, player: verifiedPlayer })
+      : preSlotTicket)
   const nextGame = {
     ...game,
-    player: playerName,
+    player: verifiedPlayer,
     shots: [],
     holeStart: 0,
     ackedHoles: 0,
   }
-  const expectedTicket = discardTicket || preSlotTicket
-  if (!claimRankedSlot(nextGame, { storage, expectedTicket })) {
-    return null
+  const claim = claimRankedSlot(nextGame, { storage, expectedTicket })
+  if (claim.conflict) return null
+  if (!claim.persisted) {
+    nextGame.storageWarning =
+      'This browser could not save locally; completed holes still sync to the server.'
   }
   return nextGame
 }
@@ -856,7 +870,7 @@ export function rankings(menu, start, practice) {
     const capturedCourseId = id
     const capturedPlayer = playerName
     const preToken = readPlayerToken()
-    const preSlotTicket = capturedCourseId !== 'daily' ? rankedSlotTicket(capturedCourseId) : null
+    const preSlotTicket = capturedCourseId !== 'daily' ? rankedSlotTicket(capturedCourseId, { player: capturedPlayer }) : null
     const preLocal =
       capturedCourseId !== 'daily'
         ? savedRanked(capturedCourseId, { player: capturedPlayer })
@@ -901,11 +915,16 @@ export function rankings(menu, start, practice) {
         start({ ...game, shots: [] })
         return
       }
+      const verifiedPlayer = (typeof game.name === 'string' && game.name) || playerName || null
+      if (verifiedPlayer) playerName = verifiedPlayer
       if (resume) {
-        // B5: Revalidate live slot ticket (including 0-shot replacement claims!) right before launch.
-        const liveTicket = rankedSlotTicket(capturedCourseId)
+        // B5: Revalidate live per-player slot ticket (including 0-shot replacement claims!) right before launch.
+        const liveTicket = rankedSlotTicket(capturedCourseId, { player: verifiedPlayer })
         if (liveTicket && liveTicket !== game.ticket) return
-        const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
+        const matchingLocal =
+          preLocal && preLocal.ticket === game.ticket && (!verifiedPlayer || !preLocal.player || preLocal.player === verifiedPlayer)
+            ? preLocal
+            : null
         const restored = reconcileRankedResume(route, game, matchingLocal)
         if (!restored) {
           throw malformedError('Could not replay server round data. Your local progress is kept — try Resume again.')
@@ -913,7 +932,7 @@ export function rankings(menu, start, practice) {
         dialog.close()
         const resumedGame = {
           ...restored.game,
-          player: matchingLocal?.player || playerName,
+          player: verifiedPlayer || matchingLocal?.player || null,
           round: restored.round,
         }
         start(resumedGame)
@@ -923,11 +942,12 @@ export function rankings(menu, start, practice) {
         }
         return
       }
-      // B5: Atomically claim local slot ownership requiring the pre-request slot owner (including null!)
-      // so a delayed initial start can NEVER overwrite a newer replacement round's save.
+      // B5: Atomically claim per-player local slot ownership requiring pre-request owner (including null!)
+      // so a delayed initial start or same-ticket race can NEVER overwrite a newer save or shots,
+      // while quota-exhausted storage still launches cleanly with storageWarning.
       const startedGame = {
         ...game,
-        player: playerName,
+        player: verifiedPlayer,
         shots: [],
         holeStart: 0,
         ackedHoles: 0,
@@ -937,9 +957,16 @@ export function rankings(menu, start, practice) {
       }
       const expectedTicket =
         discardTicket ||
-        (preLocal && (!preLocal.player || preLocal.player === playerName) ? preLocal.ticket : preSlotTicket)
-      if (!claimRankedSlot(startedGame, { expectedTicket })) {
-        return
+        (verifiedPlayer && verifiedPlayer !== capturedPlayer
+          ? rankedSlotTicket(capturedCourseId, { player: verifiedPlayer })
+          : preLocal && (!preLocal.player || preLocal.player === verifiedPlayer)
+            ? preLocal.ticket
+            : preSlotTicket)
+      const claim = claimRankedSlot(startedGame, { expectedTicket })
+      if (claim.conflict) return
+      if (!claim.persisted && !startedGame.storageWarning) {
+        startedGame.storageWarning =
+          'This browser could not save locally; completed holes still sync to the server.'
       }
       dialog.close()
       start(startedGame)
@@ -957,12 +984,20 @@ export function rankings(menu, start, practice) {
       }
       if (resume && err instanceof ApiError && err.kind === 'expired') {
         const tokenUnchanged = readPlayerToken() === preToken
-        const slotStillPre = Boolean(preTicket && rankedSlotTicket(capturedCourseId) === preTicket)
+        const slotStillPre = Boolean(
+          preTicket && rankedSlotTicket(capturedCourseId, { player: preLocal?.player || err.player }) === preTicket,
+        )
         const serverPlayerMatches = Boolean(
           err.player && (!preLocal?.player || err.player === preLocal.player),
         )
         if (tokenUnchanged && slotStillPre && serverPlayerMatches) {
           clearRanked(capturedCourseId, { ticket: preTicket })
+        }
+        // B5: If another tab switched auth to a different player (e.g. Bob), immediately sync UI to Bob!
+        if (err.player && err.player !== playerName) {
+          playerName = err.player
+          await open(capturedCourseId, intro, '', err.message)
+          return
         }
         applyResumableUI(null, err.message)
         return

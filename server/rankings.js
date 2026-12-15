@@ -276,7 +276,7 @@ export function rankings(directory, clock = Date.now) {
             status: 409,
             body: { error: 'No active ranked round to resume.', code: 'expired', name: player.name },
           }
-        return { status: 200, body: publicGame(existing) }
+        return { status: 200, body: { ...publicGame(existing), name: player.name } }
       }
       if (!daily && hasActive && discardTicket !== existing.ticket) {
         return {
@@ -295,7 +295,7 @@ export function rankings(directory, clock = Date.now) {
         next.round = { ...newRound(daily.course), wind: daily.wind }
       }
       save(board, player.id, next)
-      return { status: 200, body: publicGame(next) }
+      return { status: 200, body: { ...publicGame(next), name: player.name } }
     })
     res.status(outcome.status).json(outcome.body)
   })

@@ -960,6 +960,60 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   assert.equal(savedRanked('stock', { storage: raceBStorage })?.ticket, 'ticket-alice-2shots')
   assert.equal(savedRanked('stock', { storage: raceBStorage })?.shots.length, 2)
 
+  // B5 Review 6 (a): Delayed initial start on the SAME ticket MUST NOT erase 2 shots already saved
+  const sameTicketStorage = memoryStorage()
+  let releaseSameTicket
+  const delayedSameStart = executeRankedStart('stock', {
+    storage: sameTicketStorage,
+    playerName: 'QueueTester',
+    request: () => new Promise((r) => { releaseSameTicket = r }),
+  })
+  saveRanked(
+    {
+      id: 'stock',
+      ticket: 'ticket-same-tab',
+      player: 'QueueTester',
+      winds: started2.winds,
+      shots: [bump, bump],
+      ackedHoles: 0,
+    },
+    { storage: sameTicketStorage },
+  )
+  releaseSameTicket({ id: 'stock', ticket: 'ticket-same-tab', winds: started2.winds, name: 'QueueTester' })
+  assert.equal(await delayedSameStart, null, '0-shot start on same ticket must abort when shots already exist')
+  assert.equal(savedRanked('stock', { storage: sameTicketStorage, player: 'QueueTester' })?.shots.length, 2)
+
+  // B5 Review 6 (b): Bob starts a new ranked round after 409 expired on Alice's browser ->
+  // Alice's 2-shot save stays completely intact in Alice's per-player slot AND Bob launches as Bob!
+  const bobStarted = await executeRankedStart('stock', {
+    storage: raceBStorage,
+    playerName: 'TesterAlice', // even if caller had stale cached name Alice, server returns name: 'TesterBob'
+    request: workerRequest,
+  })
+  assert.ok(bobStarted && bobStarted.player === 'TesterBob')
+  bobStarted.shots.push(bump)
+  assert.equal(saveRanked(bobStarted, { storage: raceBStorage }), true)
+  assert.equal(savedRanked('stock', { storage: raceBStorage, player: 'TesterAlice' })?.ticket, 'ticket-alice-2shots')
+  assert.equal(savedRanked('stock', { storage: raceBStorage, player: 'TesterAlice' })?.shots.length, 2)
+  assert.equal(savedRanked('stock', { storage: raceBStorage, player: 'TesterBob' })?.ticket, bobStarted.ticket)
+  assert.equal(savedRanked('stock', { storage: raceBStorage, player: 'TesterBob' })?.shots.length, 1)
+
+  // B5 Review 6 (c): QuotaExceededError on localStorage.setItem during start still launches cleanly with storageWarning!
+  const quotaStartStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    },
+    removeItem: () => {},
+  }
+  const quotaGame = await executeRankedStart('stock', {
+    storage: quotaStartStorage,
+    playerName: 'TesterBob',
+    request: async () => ({ id: 'stock', ticket: 'ticket-quota-ok', winds: started2.winds, name: 'TesterBob' }),
+  })
+  assert.ok(quotaGame && quotaGame.ticket === 'ticket-quota-ok')
+  assert.match(quotaGame.storageWarning || '', /could not save locally/i)
+
   clearPendingRecovery()
   resetTokenMemory()
 })

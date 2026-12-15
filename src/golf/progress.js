@@ -205,53 +205,112 @@ function writeRankedMap(map, explicitStorage) {
   }
 }
 
-export function rankedSlotTicket(courseId, { storage, now = Date.now() } = {}) {
-  if (!courseId) return null
-  const map = readRankedMap(storage)
-  const entry = map[courseId]
-  if (!entry || typeof entry.ticket !== 'string' || !entry.ticket) return null
-  if (Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS) return null
-  return entry.ticket
+function slotKey(courseId, player = null) {
+  return typeof player === 'string' && player ? player + '::' + courseId : courseId
 }
 
-// B5: Immediately establish ownership of a course's local ranked slot on replacement/start
-// (even at 0 shots before the first stroke) so a delayed stale start or resume can never reclaim
-// or overwrite a slot already claimed by a newer ticket.
+function entryCourseId(mapKey, entry) {
+  if (typeof entry?.id === 'string' && entry.id) return entry.id
+  const sep = mapKey.indexOf('::')
+  return sep >= 0 ? mapKey.slice(sep + 2) : mapKey
+}
+
+function findSlot(map, courseId, player = null, now = Date.now()) {
+  const validAge = (entry) =>
+    entry &&
+    typeof entry.ticket === 'string' &&
+    entry.ticket &&
+    !(Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS)
+  if (typeof player === 'string' && player) {
+    const pk = slotKey(courseId, player)
+    if (validAge(map[pk])) return { mapKey: pk, entry: map[pk] }
+    // Backwards compatibility for legacy unprefixed courseId keys belonging to this player.
+    if (validAge(map[courseId]) && (!map[courseId].player || map[courseId].player === player)) {
+      return { mapKey: courseId, entry: map[courseId] }
+    }
+    return null
+  }
+  let best = null
+  for (const [k, entry] of Object.entries(map)) {
+    if (entryCourseId(k, entry) !== courseId || !validAge(entry)) continue
+    if (!best || (entry.savedAt || 0) > (best.entry.savedAt || 0)) best = { mapKey: k, entry }
+  }
+  return best
+}
+
+function findEntryByTicket(map, courseId, ticket) {
+  for (const [k, entry] of Object.entries(map)) {
+    if (entryCourseId(k, entry) === courseId && entry?.ticket === ticket) {
+      return { mapKey: k, entry }
+    }
+  }
+  return null
+}
+
+export function rankedSlotTicket(courseId, { storage, now = Date.now(), player = null } = {}) {
+  if (!courseId) return null
+  const map = readRankedMap(storage)
+  return findSlot(map, courseId, player, now)?.entry.ticket || null
+}
+
+// B5: Immediately establish per-player ownership of a course's local ranked slot on start/replacement
+// (even at 0 shots before the first stroke) without ever wiping existing shots on the same ticket,
+// and cleanly distinguishing ownership conflicts from storage quota failures.
 export function claimRankedSlot(
   ranked,
   { storage, now = Date.now(), expectedTicket = undefined, replaceTicket = undefined } = {},
 ) {
-  if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
-  if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
+  if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) {
+    return { ok: false, persisted: false, conflict: true }
+  }
+  if (typeof ranked.ticket !== 'string' || !ranked.ticket) {
+    return { ok: false, persisted: false, conflict: true }
+  }
   const course = rankedCourses.get(ranked.id)
-  if (!validWinds(ranked.winds, course.holes.length)) return false
+  if (!validWinds(ranked.winds, course.holes.length)) {
+    return { ok: false, persisted: false, conflict: true }
+  }
+  const player = typeof ranked.player === 'string' && ranked.player ? ranked.player : null
   const map = readRankedMap(storage)
-  const existing = map[ranked.id]
+  const sameTicket = findEntryByTicket(map, ranked.id, ranked.ticket)
+  const slot = sameTicket || findSlot(map, ranked.id, player, now)
+  const existing = slot?.entry || null
+  const nextShots = Array.isArray(ranked.shots) ? ranked.shots.map(cleanShot) : []
+  // B5: Never let a 0-shot claim overwrite an existing save with recorded shots on the same ticket.
+  if (existing && existing.ticket === ranked.ticket && Array.isArray(existing.shots) && existing.shots.length > nextShots.length) {
+    return { ok: false, persisted: false, conflict: true }
+  }
   const required = expectedTicket !== undefined ? expectedTicket : replaceTicket
   if (required !== undefined) {
     if (required === null) {
-      if (existing && existing.ticket !== ranked.ticket) return false
+      if (existing && existing.ticket !== ranked.ticket) {
+        return { ok: false, persisted: false, conflict: true }
+      }
     } else if (existing && existing.ticket !== required && existing.ticket !== ranked.ticket) {
-      return false
+      return { ok: false, persisted: false, conflict: true }
     }
   }
-  map[ranked.id] = {
+  const targetKey = slotKey(ranked.id, player)
+  if (slot && slot.mapKey !== targetKey) delete map[slot.mapKey]
+  map[targetKey] = {
     id: ranked.id,
     ticket: ranked.ticket,
-    ...(typeof ranked.player === 'string' && ranked.player ? { player: ranked.player } : {}),
+    ...(player ? { player } : {}),
     winds: ranked.winds,
-    shots: Array.isArray(ranked.shots) ? ranked.shots.map(cleanShot) : [],
+    shots: nextShots,
     ackedHoles: Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0,
     savedAt: now,
   }
-  return writeRankedMap(map, storage)
+  const persisted = writeRankedMap(map, storage)
+  return { ok: true, persisted, conflict: false }
 }
 
 export function savedRanked(courseId = null, { storage, now = Date.now(), player = null } = {}) {
   const map = readRankedMap(storage)
   const valid = []
   let pruned = false
-  for (const [id, entry] of Object.entries(map)) {
+  for (const [mapKey, entry] of Object.entries(map)) {
+    const id = entryCourseId(mapKey, entry)
     const course = rankedCourses.get(id)
     if (
       !course ||
@@ -262,7 +321,7 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
       !validWinds(entry.winds, course.holes.length) ||
       (Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS)
     ) {
-      delete map[id]
+      delete map[mapKey]
       pruned = true
       continue
     }
@@ -270,7 +329,7 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
     if (!entry.shots.length) continue
     const replayed = replayRankedProgress(course, entry.winds, entry.shots)
     if (!replayed) {
-      delete map[id]
+      delete map[mapKey]
       pruned = true
       continue
     }
@@ -291,8 +350,8 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
     })
   }
   if (pruned) writeRankedMap(map, storage)
-  if (courseId) return valid.find((item) => item.id === courseId) || null
   valid.sort((a, b) => b.savedAt - a.savedAt)
+  if (courseId) return valid.find((item) => item.id === courseId) || null
   return valid[0] || null
 }
 
@@ -303,8 +362,11 @@ export function saveRanked(
   if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
   if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
   if (!Array.isArray(ranked.shots) || !ranked.shots.length) return false
+  const player = typeof ranked.player === 'string' && ranked.player ? ranked.player : null
   const map = readRankedMap(storage)
-  const existing = map[ranked.id]
+  const byTicket = findEntryByTicket(map, ranked.id, ranked.ticket)
+  const slot = byTicket || findSlot(map, ranked.id, player, now)
+  const existing = slot?.entry || null
   // B4: Checkpoint updates pass requireExisting: true so a late ack can never resurrect a cleared save.
   if (requireExisting && (!existing || existing.ticket !== expectedTicket)) return false
   // B5: Ownership check defaults to ranked.ticket so an obsolete round can never overwrite a replacement save.
@@ -320,16 +382,14 @@ export function saveRanked(
       ackedHoles = existing.ackedHoles
     }
   }
-  const player =
-    typeof ranked.player === 'string' && ranked.player
-      ? ranked.player
-      : existing?.ticket === ranked.ticket && typeof existing.player === 'string'
-        ? existing.player
-        : undefined
-  map[ranked.id] = {
+  const owner =
+    player || (existing?.ticket === ranked.ticket && typeof existing.player === 'string' ? existing.player : null)
+  const targetKey = slotKey(ranked.id, owner)
+  if (slot && slot.mapKey !== targetKey) delete map[slot.mapKey]
+  map[targetKey] = {
     id: ranked.id,
     ticket: ranked.ticket,
-    ...(player ? { player } : {}),
+    ...(owner ? { player: owner } : {}),
     winds: ranked.winds,
     shots,
     ackedHoles,
@@ -338,13 +398,36 @@ export function saveRanked(
   return writeRankedMap(map, storage)
 }
 
-export function clearRanked(courseId = null, { ticket = null, storage, all = false } = {}) {
+export function clearRanked(courseId = null, { ticket = null, player = null, storage, all = false } = {}) {
   const map = readRankedMap(storage)
   if (courseId) {
-    if (!(courseId in map)) return true
-    if (ticket && map[courseId]?.ticket !== ticket) return true
-    delete map[courseId]
-    return writeRankedMap(map, storage)
+    if (ticket) {
+      const match = findEntryByTicket(map, courseId, ticket)
+      if (!match) return true
+      delete map[match.mapKey]
+      return writeRankedMap(map, storage)
+    }
+    if (player) {
+      const pk = slotKey(courseId, player)
+      let changed = false
+      if (pk in map) {
+        delete map[pk]
+        changed = true
+      }
+      if (courseId in map && (!map[courseId].player || map[courseId].player === player)) {
+        delete map[courseId]
+        changed = true
+      }
+      return changed ? writeRankedMap(map, storage) : true
+    }
+    let changed = false
+    for (const [k, entry] of Object.entries(map)) {
+      if (entryCourseId(k, entry) === courseId) {
+        delete map[k]
+        changed = true
+      }
+    }
+    return changed ? writeRankedMap(map, storage) : true
   }
   if (!all) return false
   return writeRankedMap({}, storage)
