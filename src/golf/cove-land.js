@@ -61,25 +61,46 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     cut = [],
     rim = [],
     west = []
-  const across = terrain.plan ? 104 : 104
+  const across = 128
   const pinX = hole.pin.x
   const pinZ = hole.pin.z
   const teeZ = hole.tee.z
+  // H10: Derive exact playable green footprint bounds from terrain.greenRadius (including offset
+  // greens like Stormbreak Cove) rather than assuming symmetry around pinX/pinZ.
+  let gMinX = pinX - 16
+  let gMaxX = pinX + 16
+  let gMinZ = pinZ - 16
+  let gMaxZ = pinZ + 16
+  for (let gz = pinZ - 44; gz <= pinZ + 44; gz += 1) {
+    for (let gx = pinX - 44; gx <= pinX + 44; gx += 1) {
+      if (greenRadius(gx, gz) <= 1.15) {
+        if (gx < gMinX) gMinX = gx
+        if (gx > gMaxX) gMaxX = gx
+        if (gz < gMinZ) gMinZ = gz
+        if (gz > gMaxZ) gMaxZ = gz
+      }
+    }
+  }
+  const greenLo = gMinX - 3
+  const greenHi = gMaxX + 3
+  const greenZMin = gMinZ - 3
+  const greenZMax = gMaxZ + 3
   const bunkerBands = hole.bunkers.map((b) => [b.z - b.rz - 4, b.z + b.rz + 4])
   const rowCountRef = { count: 0 }
 
   function rowSpacing(z, slope) {
-    // Keep green and its entire perimeter at fine 0.54 yd longitudinal density.
-    if (Math.abs(z - pinZ) <= 28) return 0.54
-    if (Math.abs(z - teeZ) <= 16) return 1.05
+    // Keep the complete playable green footprint and collar at tight 0.34 yd longitudinal spacing.
+    if (z >= greenZMin && z <= greenZMax) return 0.34
+    if (z >= greenZMin - 8 && z <= greenZMax + 8) return 0.72
+    if (Math.abs(z - teeZ) <= 16) return 1.1
     for (const [bMin, bMax] of bunkerBands) {
-      if (z >= bMin && z <= bMax) return 1.05
+      if (z >= bMin && z <= bMax) return 1.1
     }
     // Far behind the tee or well beyond the pin: coarser sampling.
-    if (z > teeZ + 22 || z < pinZ - 42) return 3.4
+    if (z > teeZ + 22 || z < greenZMin - 24) return 3.6
     // Sharp coastline inlets stay dense so cliff corners do not round off.
-    if (slope > 0.75) return 1.15
-    return 2.0
+    if (slope > 0.75) return 1.2
+    return 2.2
   }
 
   function row(z) {
@@ -89,9 +110,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     const width = Math.min(82, 240 + x)
     const base = pos.length / 3
     rim.push([x, height(x, z), z])
-    const greenFocus = 1 - smoothstep(26, 44, Math.abs(z - pinZ))
-    const greenLo = pinX - 21
-    const greenHi = pinX + 21
+    const zOutsideGreen = z < greenZMin ? greenZMin - z : z > greenZMax ? z - greenZMax : 0
+    const greenFocus = 1 - smoothstep(0, 18, zOutsideGreen)
     let corLo = x - width
     let corHi = x
     if (terrain.plan) {
@@ -106,14 +126,14 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     }
     const focusLo = corLo + (greenLo - corLo) * greenFocus
     const focusHi = corHi + (greenHi - corHi) * greenFocus
-    const midFrac = 0.7 + 0.16 * greenFocus
+    const midFrac = 0.7 + 0.18 * greenFocus
     for (let i = 0; i <= across; i++) {
       const u = i / across
       const basePx = terrain.plan
         ? Math.max(left, sampleAcross(u, left, x, focusLo, focusHi, midFrac))
         : greenFocus > 0
           ? (1 - greenFocus) * (x - width * u - (240 + x - width) * u ** 6) +
-            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.86))
+            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.88))
           : x - width * u - (240 + x - width) * u ** 6
       const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)

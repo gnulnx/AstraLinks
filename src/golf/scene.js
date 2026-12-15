@@ -164,14 +164,17 @@ export function createScene(canvas) {
   let lastShadowKey = ''
   let wasSwinging = false
   let swingSettleUntil = 0
+  let pendingSettleMs = 0
   const onContextRestored = () => {
     shadowDirty = true
   }
   canvas.addEventListener('webglcontextrestored', onContextRestored)
   const desired=V(0,0,0), look=V(0,0,0), focus=V(0,0,0)
   const coursePoint = V(0, 0, 0), courseDirection = V(0, 0, 0)
-  function markShadowDirty() {
+  // M1: Explicitly invalidate shadows on aim changes and guarantee a settled refresh.
+  function markShadowDirty(settleMs = 0) {
     shadowDirty = true
+    if (settleMs > pendingSettleMs) pendingSettleMs = settleMs
   }
   function refreshShadowMaterials() {
     if (!world) return
@@ -672,7 +675,11 @@ export function createScene(canvas) {
     if(!cove)ocean.uniforms.t.value=time
     const nowMs = time * 1000
     const isSwinging = Boolean(swingState)
-    if (wasSwinging && !isSwinging) swingSettleUntil = nowMs + 450
+    if (wasSwinging && !isSwinging) swingSettleUntil = Math.max(swingSettleUntil, nowMs + 450)
+    if (pendingSettleMs > 0) {
+      swingSettleUntil = Math.max(swingSettleUntil, nowMs + pendingSettleMs)
+      pendingSettleMs = 0
+    }
     wasSwinging = isSwinging
     if (renderer.shadowMap.enabled) {
       const bearingStep = quality.name === 'high' ? 12 : 6

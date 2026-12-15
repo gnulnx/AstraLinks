@@ -7,8 +7,10 @@ const DEFAULT_MAX_STALLS = 32
 const DEFAULT_MAX_NETWORK = 40
 const DEFAULT_STALL_MS = 50
 
+// M7: Match Bearer headers, embedded 24+ hex secrets (even after underscores/delimiters),
+// and sensitive key=value pairs without relying on word boundaries that treat `_` as a word char.
 const SECRET_PATTERN =
-  /(?:bearer\s+[a-z0-9._~+/=-]+|\b[0-9a-f]{24,}\b|(?:token|secret|code|ticket|auth|password|invite)=[^&\s]+)/gi
+  /(?:bearer\s+[a-z0-9._~+/=-]+|(?<![0-9a-f])[0-9a-f]{24,}(?![0-9a-f])|(?:token|secret|code|ticket|auth|password|invite)=[^&\s]+)/gi
 
 function round1(value) {
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : null
@@ -20,7 +22,7 @@ export function redactText(value, maxLen = 160) {
 }
 
 // Endpoint-specific query parameter validation: rejects hex tokens/codes even under
-// allowlisted parameter names, and strips unknown parameters, hosts, and hashes.
+// allowlisted parameter names, deduplicates keys, and caps output length.
 function validQueryParam(pathname, key, value) {
   if (!value || SECRET_PATTERN.test(value)) {
     SECRET_PATTERN.lastIndex = 0
@@ -37,14 +39,18 @@ export function sanitizePath(raw) {
   if (typeof raw !== 'string' || !raw) return ''
   try {
     const url = new URL(raw, 'https://local.invalid')
-    const cleanPath = url.pathname.replace(SECRET_PATTERN, '[redacted]').slice(0, 140)
+    const cleanPath = url.pathname.replace(SECRET_PATTERN, '[redacted]').slice(0, 120)
     const kept = []
+    const seenKeys = new Set()
     for (const [key, value] of url.searchParams.entries()) {
+      if (seenKeys.has(key) || kept.length >= 2) continue
       if (validQueryParam(cleanPath, key, value)) {
+        seenKeys.add(key)
         kept.push(key + '=' + value)
       }
     }
-    return kept.length ? cleanPath + '?' + kept.join('&') : cleanPath
+    const full = kept.length ? cleanPath + '?' + kept.join('&') : cleanPath
+    return full.slice(0, 160)
   } catch {
     return raw.split(/[?#]/)[0].replace(SECRET_PATTERN, '[redacted]').slice(0, 140)
   }
@@ -116,13 +122,15 @@ export function createDiagnostics({
   let droppedPending = 0
   let nextReqId = 1
   const listeners = new Set()
-  let meta = defaultMeta()
+  // M5: Keep metadata unallocated until diagnostics is actually enabled.
+  let meta = null
 
   function initStorage() {
     frames ??= createRing(maxFrames)
     stalls ??= createRing(maxStalls)
     completedRequests ??= createRing(maxNetwork)
     pendingRequests ??= new Map()
+    meta ??= defaultMeta()
   }
 
   function releaseStorage() {
@@ -131,7 +139,7 @@ export function createDiagnostics({
     completedRequests = null
     pendingRequests = null
     droppedPending = 0
-    meta = defaultMeta()
+    meta = null
   }
 
   if (active) initStorage()
@@ -277,6 +285,7 @@ export function createDiagnostics({
   }
 
   function snapshot() {
+    const m = meta || defaultMeta()
     const frameList = frames ? frames.toArray() : []
     const rafDts = frameList.map((f) => f.rafDt).filter(Number.isFinite)
     const renderCycles = frameList.map((f) => f.renderCycleMs).filter(Number.isFinite)
@@ -293,21 +302,23 @@ export function createDiagnostics({
     return {
       enabled: active,
       capturedAt: new Date().toISOString(),
-      renderer: meta.renderer,
-      quality: meta.quality,
-      pixelRatio: meta.pixelRatio,
-      drawingBuffer: meta.drawingBuffer,
-      shadowsEnabled: meta.shadowsEnabled,
-      renderGuardArmed: meta.renderGuardArmed,
-      renderGuardActive: meta.renderGuardActive,
-      triangles: meta.triangles,
-      drawCalls: meta.drawCalls,
-      hole: meta.hole,
-      mode: meta.mode,
-      phase: meta.phase,
+      renderer: m.renderer,
+      quality: m.quality,
+      pixelRatio: m.pixelRatio,
+      drawingBuffer: m.drawingBuffer,
+      shadowsEnabled: m.shadowsEnabled,
+      renderGuardArmed: m.renderGuardArmed,
+      renderGuardActive: m.renderGuardActive,
+      triangles: m.triangles,
+      drawCalls: m.drawCalls,
+      hole: m.hole,
+      mode: m.mode,
+      phase: m.phase,
       summary: {
         bufferedFrames: frameList.length,
         maxFrames,
+        // M6: Explicitly document that renderCycleMs is a next-rAF presentation-cycle proxy.
+        renderCycleMetric: 'next-raf-proxy',
         avgDtMs: renderStats.avg ?? rafStats.avg,
         p95DtMs: renderStats.p95 ?? rafStats.p95,
         avgRafDtMs: rafStats.avg,
@@ -376,15 +387,19 @@ export function mountDiagnosticsOverlay(diagnostics, parent) {
     panel.append(line, copyBtn, closeBtn)
     parent.append(panel)
 
-    copyBtn.onclick = async () => {
+    const btn = copyBtn
+    btn.onclick = async () => {
       const json = JSON.stringify(diagnostics.snapshot(), null, 2)
       try {
         if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
         await navigator.clipboard.writeText(json)
-        copyBtn.textContent = 'Copied'
+        // M5: Guard against overlay unmount while clipboard write was pending.
+        if (!btn.isConnected || btn !== copyBtn) return
+        btn.textContent = 'Copied'
       } catch {
+        if (!btn.isConnected || btn !== copyBtn) return
         // M7: Do not auto-dump full diagnostic snapshots into the browser console.
-        copyBtn.textContent = 'Use API'
+        btn.textContent = 'Use API'
       }
       copyFeedbackUntil = performance.now() + 1500
     }

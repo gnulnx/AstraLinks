@@ -182,26 +182,55 @@ test('severe 350ms stalls reserve rendering-free rAF callbacks for DOM and input
   guard.markInteractive(t)
   let rendered = 0
   let skippedRecovery = 0
-  for (let i = 0; i < 15; i++) {
-    guard.beginFrame(t, { swingActive: false, rafDelta: i === 0 ? 16.7 : 350 })
+  let lastDt = 16.7
+  for (let i = 0; i < 30; i++) {
+    guard.beginFrame(t, { swingActive: false, rafDelta: lastDt })
     const decision = guard.shouldRender3D(t, { swingActive: false, animating: false })
     if (decision.render) {
       rendered++
       guard.markRendered(t)
       // Simulate heavy 350ms blocked render completion
+      lastDt = 350
       t += 350
     } else {
-      if (decision.reason === 'stall-recovery' || decision.reason === 'tier-pace') {
+      if (decision.reason === 'stall-recovery' || decision.reason === 'paced') {
         skippedRecovery++
       }
       // Unblocked rAF tick finishes at 16.7ms so DOM/input paints smoothly
+      lastDt = 16.7
       t += 16.7
     }
     guard.markInteractive(t)
   }
-  assert.ok(skippedRecovery >= 4, 'expected stall-recovery skipped rAF ticks, got ' + skippedRecovery)
-  assert.ok(rendered < 10, 'expected throttled WebGL submissions under 350ms stalls, got ' + rendered)
+  assert.ok(skippedRecovery >= 10, 'expected stall-recovery/paced skipped rAF ticks, got ' + skippedRecovery)
+  assert.ok(rendered < 12, 'expected throttled WebGL submissions under 350ms stalls, got ' + rendered)
   assert.equal(guard.state().swingGuardArmed, true)
+})
+
+test('warmup still enforces severe-stall recovery skips and coalesces forced redraws (H3, M6)', () => {
+  const guard = createRenderGuard({ warmupFrames: 4 })
+  let t = 1000
+  guard.markInteractive(t)
+  // First warmup frame takes 500ms -> must reserve 2 stall-recovery rAF ticks even with force: true
+  guard.beginFrame(t, { rafDelta: 16.7 })
+  assert.equal(guard.shouldRender3D(t, { force: true }).render, true)
+  guard.markRendered(t)
+  t += 500
+  guard.beginFrame(t, { rafDelta: 500 })
+  const skip1 = guard.shouldRender3D(t, { force: true })
+  assert.equal(skip1.render, false)
+  assert.equal(skip1.reason, 'stall-recovery')
+  t += 16.7
+  guard.beginFrame(t, { rafDelta: 16.7 })
+  const skip2 = guard.shouldRender3D(t, { force: true })
+  assert.equal(skip2.render, false)
+  assert.equal(skip2.reason, 'stall-recovery')
+
+  // M6: clearPendingRender prevents mode/replay boundary gap from polluting cycle measurement
+  guard.markRendered(t + 16.7)
+  guard.clearPendingRender()
+  const afterBoundary = guard.beginFrame(t + 900, { rafDelta: 16.7 })
+  assert.equal(afterBoundary.measuredCycleMs, null)
 })
 
 test('healthy 30Hz display stays on high tier and recovers cleanly if transiently degraded', () => {

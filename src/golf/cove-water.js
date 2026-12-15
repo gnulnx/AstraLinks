@@ -83,11 +83,15 @@ export function oceanMaterial(chart, clock, plan, sunOffset = { value: new T.Vec
       varying vec3 p;
       void main(){
         p = position;
-        float fade=1.-smoothstep(310.,355.,length(p.xz-vec2(0,-268)));
+        float radialFade=1.-smoothstep(310.,355.,length(p.xz-vec2(0,-268)));
+        // M4: Fade wave & packet displacement to 0 before the +/-250 x [-626,90] skirt seam
+        // so near strips and distant horizon skirt meet with zero vertical discontinuity.
+        float seamFade=(1.-smoothstep(205.,246.,abs(p.x)))*(1.-smoothstep(315.,354.,abs(p.z+268.)));
+        float fade=radialFade*seamFade;
         float a=phase(p.xz);
         float shape=sin(a)-.19*cos(2.*a);
         float scale=fade*surf*(1.+storm*.54);
-        float wave=packet(p.xz);
+        float wave=packet(p.xz)*seamFade;
         p.y += scale*(.56*shape+.18*sin(p.x*.57+p.z*.41+1.73*t)+.10*sin(p.z*.91-t))+wave*4.8;
         p.x+=scale*.46*cos(a)-wave*.82;
         gl_Position = projectionMatrix * viewMatrix * vec4(p,1.);

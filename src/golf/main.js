@@ -35,6 +35,7 @@ import {
   windAt,
 } from './round.js'
 import { makeEditor, library } from './editor.js'
+import './rankings.css'
 import './putting-lab.css'
 import { puttingHud } from './putting-lab.js'
 import { yardageMap } from './map.js'
@@ -63,6 +64,7 @@ window.__astralinksPerf = {
   snapshot: () => diagnostics.snapshot(),
 }
 let lastAnimateAt = 0
+let prevTvActive = false
 let forceRenderOnce = true
 let launchGeneration = 0
 let lastRankedSaveOk = true
@@ -90,14 +92,16 @@ function handleFocusLoss(hidden) {
     resetSwing()
     return
   }
-  // M3: Never drop an already committed strike waiting for contact delay.
-  // On blur, let the animation loop finish contact; on tab hide, fire contact immediately.
-  if (hidden && (!socket || socket.readyState === 1)) {
-    strike(swingState.input, performance.now())
+  // M3 & H12: Never drop an already committed strike waiting for contact delay.
+  // On blur, let the animation loop finish contact; on tab hide, fire contact immediately
+  // while respecting its bound mode/match/turn commitment.
+  if (hidden) {
+    strike(swingState.input, performance.now(), swingState.commitment)
   }
 }
 document.addEventListener('visibilitychange', () => {
   lastAnimateAt = 0
+  renderGuard.clearPendingRender()
   renderGuard.setHidden(document.hidden)
   if (document.hidden) {
     handleFocusLoss(true)
@@ -193,6 +197,7 @@ function sound(putt) {
 }
 function switchScreen(s) {
   lastAnimateAt = 0
+  renderGuard.clearPendingRender()
   if (s !== 'game') {
     $('game').classList.remove('clean-view')
     display.exit()
@@ -252,6 +257,7 @@ const para = (text) => Object.assign(document.createElement('p'), { textContent:
 function leave(message = '') {
   launchGeneration++
   lastAnimateAt = 0
+  renderGuard.clearPendingRender()
   hud.exit()
   lab = null
   reading = false
@@ -393,6 +399,7 @@ function stopFlyover() {
 function aimChange(degrees) {
   aim += (degrees * (club === 5 && hud.settings.fine ? 0.5 : 1) * Math.PI) / 180
   renderGuard.markInteractive(performance.now())
+  scene?.markShadowDirty(350)
   readout()
 }
 function updateSwing(position = CENTER, shownPower = suggestedPower) {
@@ -666,10 +673,25 @@ function animate(now) {
   frame = 0
   if (screen !== 'game') return
   if (tv.active) {
-    lastAnimateAt = 0
-    tv.draw(now)
+    if (!prevTvActive) {
+      prevTvActive = true
+      lastAnimateAt = 0
+      renderGuard.clearPendingRender()
+    }
+    const tvCheck = renderGuard.beginFrame(now, { swingActive: false })
+    if (tvCheck.tierChanged) scene?.applyQuality(tvCheck.quality)
+    const tvDecision = renderGuard.shouldRender3D(now, { animating: true })
+    if (tvDecision.render) {
+      tv.draw(now)
+      renderGuard.markRendered(now)
+    }
     if (screen === 'game') frame = requestAnimationFrame(animate)
     return
+  }
+  if (prevTvActive) {
+    prevTvActive = false
+    lastAnimateAt = 0
+    renderGuard.clearPendingRender()
   }
   if (!round) return
   const hasPrevFrame = lastAnimateAt > 0
@@ -685,7 +707,7 @@ function animate(now) {
     if (!swingState) forceRenderOnce = true
   }
   if (swingState?.input) {
-    if (now >= swingState.contact) strike(swingState.input, now)
+    if (now >= swingState.contact) strike(swingState.input, now, swingState.commitment)
   } else if (swingState) {
     const timing = swingTiming(swingState, now)
     if (timing.expired) resetSwing('Timing window missed. Start again.')
@@ -864,25 +886,47 @@ function swing() {
     return
   }
   const input = { type: 'swing', aim, club, spin, power: swingState.power, timing: timing.error }
+  // H12: Bind committed swing to its originating mode, match, and turn so a network
+  // disconnect can never turn a committed online strike into a local shot.
+  const commitment = {
+    mode: socket ? 'online' : ranked?.id === 'daily' ? 'daily' : 'local',
+    match: socket ? match : '',
+    turn: round.turn,
+  }
   // Lock in the player's timing now, but start the shot and sound together
   // on the first rendered contact frame, including very early strikes.
   const release = 74 + Math.max(0, STRIKE_MS - (now - swingState.start)) * 0.32
-  swingState = { ...swingState, input, release, contact: now + release }
+  swingState = { ...swingState, input, commitment, release, contact: now + release }
 }
-function strike(input, now) {
+function strike(input, now, commitment = null) {
   spin = 'none'
   resetSwing()
-  sound(club === 5)
-  if (socket) {
+  const mode = commitment?.mode ?? (socket ? 'online' : ranked?.id === 'daily' ? 'daily' : 'local')
+  if (mode === 'online') {
+    if (
+      !socket ||
+      socket.readyState !== 1 ||
+      !round ||
+      (commitment && (match !== commitment.match || round.turn !== commitment.turn))
+    ) {
+      // H12: Socket closed/closing before contact — do NOT run local physics; wait for reconnect.
+      lock = true
+      $('lastShot').textContent = 'Connection interrupted — waiting to reconnect…'
+      updateControls()
+      return
+    }
+    sound(club === 5)
     lock = true
     send(input)
     refresh(false)
     return
   }
-  if (ranked?.id === 'daily') {
-    submitDaily(ranked, round.turn, input)
+  sound(club === 5)
+  if (mode === 'daily') {
+    if (ranked?.id === 'daily' && round) submitDaily(ranked, round.turn, input)
     return
   }
+  if (!round || (commitment && round.turn !== commitment.turn)) return
   const shot = takeShot(course, round, input)
   if (shot) {
     if (ranked) {
@@ -945,7 +989,7 @@ function exitText() {
   if (ranked?.id === 'daily') return 'Your Daily Hole progress is saved on the server. Resume from Daily Hole before midnight UTC.'
   if (ranked) {
     if (!ranked.shots?.length) {
-      return 'No strokes recorded yet. You can start a new ranked round from the clubhouse at any time.'
+      return 'No strokes recorded yet. You can resume this ranked round or start a new one from the clubhouse.'
     }
     const localSaved = saveRanked(ranked)
     lastRankedSaveOk = localSaved
@@ -1117,7 +1161,7 @@ document.addEventListener('keydown', (e) => {
   ) {
     e.preventDefault()
     if (!e.repeat) swing()
-  } else if (e.key === 'Escape' && swingState) {
+  } else if (e.key === 'Escape' && swingState && !swingState.input) {
     resetSwing()
   } else if (!swingState && !['SELECT', 'INPUT'].includes(active?.tagName)) {
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.ctrlKey && !e.metaKey) {
@@ -1227,6 +1271,9 @@ function connect(token = storedToken(), privateJoin = null) {
     clearTimeout(handshake)
     if (socket !== ws) return
     socket = null
+    // H12: Clear any pending swing state cleanly so a committed online strike cannot
+    // execute locally after disconnect.
+    if (swingState) resetSwing()
     tv.clear()
     flight = null
     waitingForSettle = false

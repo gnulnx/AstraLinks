@@ -75,32 +75,70 @@ test('the six visible putting lines agree with the physics and the HUD', () => {
   }
 })
 
-test('all 18 Tideline greens and perimeters match analytical physics height within 0.85 inches', () => {
-  // Verify every playable green point across all 18 coastal/headland Tideline holes
-  // stays tightly faithful to terrain.height() (strictly under 0.85 in everywhere, vs up to 6.1 in previously).
+test('all 18 Tideline greens full footprints and perimeter fixtures match physics within 0.85 inches', () => {
+  // H10: Scan the complete playable green footprint (including offset greens like Stormbreak Cove)
+  // plus all 7 Review 2 regression perimeter coordinates across all 18 official Tideline holes.
+  const regressionFixtures = {
+    'Stormbreak Cove': [[-27.8, -150]],
+    'The Looking Glass': [[21.85, -198.65]],
+    'The Kettle': [[2.3, -178.4]],
+    'Quarry Road': [[-31, -390.25]],
+    'Keeper’s Back': [[45.65, -337]],
+    'Home Sound': [[5.85, -519.6]],
+    'The Narrows': [[44.15, -378.2]],
+  }
   for (const hole of tidelineFull.holes) {
     const terrain = createTerrain(hole)
-    const visible = meshHeight(hole, terrain, false, 28)
+    const visible = meshHeight(hole, terrain, false, 52)
     const { pin } = hole
     let maxErrIn = 0
     let worst = null
     let samples = 0
-    for (let dx = -19; dx <= 19; dx += 0.5) {
-      for (let dz = -19; dz <= 19; dz += 0.5) {
+    for (let dx = -44; dx <= 44; dx += 0.5) {
+      for (let dz = -44; dz <= 44; dz += 0.5) {
         const x = pin.x + dx, z = pin.z + dz
-        if (lie(hole, { x, z }) !== 'Green' || terrain.landEdge(x, z) <= 0.5) continue
+        if (lie(hole, { x, z }) !== 'Green' || terrain.landEdge(x, z) <= 0.1) continue
         const errIn = Math.abs(terrain.height(x, z) - visible(x, z)) * 36
         if (errIn > maxErrIn) {
           maxErrIn = errIn
-          worst = { dx, dz }
+          worst = { x, z }
         }
         samples++
       }
     }
-    assert.ok(samples > 1500, hole.name + ' sampled too few green points: ' + samples)
+    assert.ok(samples > 2500, hole.name + ' sampled too few green points: ' + samples)
     assert.ok(
       maxErrIn < 0.85,
-      `${hole.name}: max green mesh height error ${maxErrIn.toFixed(3)} in at (${worst.dx}, ${worst.dz}) exceeded 0.85 in`,
+      `${hole.name}: max green mesh height error ${maxErrIn.toFixed(3)} in at (${worst.x}, ${worst.z}) exceeded 0.85 in`,
     )
+    for (const [fx, fz] of regressionFixtures[hole.name] || []) {
+      assert.equal(lie(hole, { x: fx, z: fz }), 'Green', `${hole.name} fixture (${fx}, ${fz}) should be on Green`)
+      const errIn = Math.abs(terrain.height(fx, fz) - visible(fx, fz)) * 36
+      assert.ok(
+        errIn < 0.85,
+        `${hole.name} fixture (${fx}, ${fz}) error ${errIn.toFixed(3)} in exceeded 0.85 in`,
+      )
+    }
   }
+})
+
+test('ocean vertex shader fades displacement cleanly to 0 at near/skirt seam boundaries (M4)', () => {
+  // Mirror the exact GLSL seamFade formula from src/golf/cove-water.js
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+    return t * t * (3 - 2 * t)
+  }
+  const seamFade = (x, z) =>
+    (1 - smoothstep(205, 246, Math.abs(x))) * (1 - smoothstep(315, 354, Math.abs(z + 268)))
+  for (const z of [-626, -450, -268, -100, 90]) {
+    assert.equal(seamFade(250, z), 0)
+    assert.equal(seamFade(-250, z), 0)
+  }
+  for (const x of [-250, -120, 0, 120, 250]) {
+    assert.equal(seamFade(x, -626), 0)
+    assert.equal(seamFade(x, 90), 0)
+  }
+  // Full wave amplitude preserved across playable coastal waters
+  assert.equal(seamFade(0, -200), 1)
+  assert.equal(seamFade(100, -400), 1)
 })

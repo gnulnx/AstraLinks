@@ -178,6 +178,15 @@ export function createRenderGuard(options = {}) {
         const upgradeLimit = Math.max(cfg.upgradeMaxMs, cadence * 1.25)
         const guardRecoverLimit = Math.max(cfg.swingGuardRecoverMs, cadence * 1.35)
 
+        // H3: Apply severe-stall cooldown even during warmup so consecutive 300-500ms
+        // frames cannot pile up before warmup ends, without prematurely downgrading a healthy GPU.
+        if (cycle >= cfg.severeStallMs) {
+          const skip = cycle >= cfg.heavyStallMs ? 2 : 1
+          cooldownSkipFrames = Math.max(cooldownSkipFrames, skip)
+          const cooldownMs = Math.min(cfg.maxRecoveryCooldownMs, Math.round(cycle * 0.4))
+          nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + cooldownMs)
+        }
+
         if (warmupRemaining > 0 && !swingActive) {
           warmupRemaining--
         } else {
@@ -186,14 +195,7 @@ export function createRenderGuard(options = {}) {
           recentCycles.push(cycle)
           if (recentCycles.length > cfg.windowSize) recentCycles.shift()
 
-          // H3: After a severe stall, explicitly reserve rendering-free rAF callbacks
-          // and schedule the next allowed WebGL submission relative to observed completion `now`.
-          if (cycle >= cfg.severeStallMs) {
-            const skip = cycle >= cfg.heavyStallMs ? 2 : 1
-            cooldownSkipFrames = Math.max(cooldownSkipFrames, skip)
-            const cooldownMs = Math.min(cfg.maxRecoveryCooldownMs, Math.round(cycle * 0.4))
-            nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + cooldownMs)
-          } else if (tierIndex < 2) {
+          if (cycle < cfg.severeStallMs && tierIndex < 2) {
             const activeTier = tier()
             const paceAfterComplete = Math.max(
               activeTier.minInteractiveIntervalMs * 0.5,
@@ -286,12 +288,8 @@ export function createRenderGuard(options = {}) {
       skippedFrames++
       return { render: false, reason: 'swing-guard' }
     }
-    if (force) {
-      cooldownSkipFrames = 0
-      return { render: true, reason: 'active' }
-    }
     // H3: Reserve rendering-free rAF callbacks after a severe stall so DOM updates
-    // and user input are guaranteed paint slots even under sustained 300-500ms stalls.
+    // and user input are guaranteed paint slots even when a redraw is requested.
     if (cooldownSkipFrames > 0) {
       cooldownSkipFrames--
       skippedFrames++
@@ -302,7 +300,7 @@ export function createRenderGuard(options = {}) {
       skippedFrames++
       return { render: false, reason: 'paced' }
     }
-    if (animating || swingActive) {
+    if (force || animating || swingActive) {
       return { render: true, reason: 'active' }
     }
     const sinceInteractive = now - lastInteractiveAt
@@ -331,6 +329,11 @@ export function createRenderGuard(options = {}) {
     lastInteractiveAt = now
   }
 
+  // M6: Clear any in-flight next-rAF render-cycle measurement across mode/replay/visibility boundaries.
+  function clearPendingRender() {
+    pendingRenderMeasure = false
+  }
+
   function setHidden(isHidden) {
     hidden = Boolean(isHidden)
     if (hidden) {
@@ -357,6 +360,7 @@ export function createRenderGuard(options = {}) {
     shouldRender3D,
     markRendered,
     markInteractive,
+    clearPendingRender,
     resetWarmup,
     setHidden,
     state,

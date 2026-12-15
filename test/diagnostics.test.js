@@ -92,18 +92,25 @@ test('sanitizePath and redactText strip credentials, tokens, recovery codes, and
   assert.doesNotMatch(serialized, new RegExp(token))
   assert.doesNotMatch(serialized, new RegExp(recovery))
 
-  // M7: Reject secret/hex tokens even under allowlisted param names & sanitize metadata
+  // M7: Reject secret/hex tokens even under allowlisted param names, after underscores, & cap repeated keys
   assert.equal(sanitizePath('/api/rankings/tideline/hole?index=' + recovery), '/api/rankings/tideline/hole')
   assert.equal(sanitizePath('/?course=' + recovery + '&practice=stormbreak'), '/?practice=stormbreak')
   assert.equal(sanitizePath('/other?index=3&course=tideline'), '/other')
+  assert.equal(
+    sanitizePath('/api/rankings/tideline/hole?index=1&index=2&index=3&index=4'),
+    '/api/rankings/tideline/hole?index=1',
+  )
+  assert.doesNotMatch(redactText('prefix_' + recovery + '_suffix'), new RegExp(recovery))
   diag.updateContext({
     renderer: 'Renderer Bearer ' + token + ' ' + 'x'.repeat(200),
-    hole: { id: 'tideline', name: 'Secret code=' + recovery, index: 0, layout: 'stormbreak' },
+    hole: { id: 'tideline_' + recovery, name: 'Secret_' + recovery, index: 0, layout: 'stormbreak' },
   })
   const metaSnap = diag.snapshot()
   assert.ok(metaSnap.renderer.length <= 140)
   assert.doesNotMatch(metaSnap.renderer, new RegExp(token))
   assert.doesNotMatch(metaSnap.hole.name, new RegExp(recovery))
+  assert.doesNotMatch(metaSnap.hole.id, new RegExp(recovery))
+  assert.equal(metaSnap.summary.renderCycleMetric, 'next-raf-proxy')
 })
 
 test('pending requests stay strictly bounded with overflow accounting and separate cadence vs render latency', () => {
