@@ -15,25 +15,17 @@ const browser = await chromium.launch({
 })
 
 async function waitForPowerReady(page) {
-  // Wait for two painted rAF ticks while in power phase (matching a real player watching the
-  // power meter move on screen) so any pre-swing SwiftShader frame has drained and swing-guard
-  // is actively protecting the meter before Click 2 starts the 530ms downswing.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const meterEl = document.getElementById('swingMeter')
-        let ticks = 0
-        const deadline = performance.now() + 3000
-        function step(t) {
-          if (meterEl.dataset.phase === 'power') {
-            ticks++
-            if (ticks >= 2) return resolve()
-          }
-          if (t >= deadline) return resolve()
-          requestAnimationFrame(step)
-        }
-        requestAnimationFrame(step)
-      }),
+  // A delayed swap can arrive after two quick callbacks. Check that the
+  // guard has actually taken over and the meter is updating before striking.
+  await page.waitForFunction(
+    () => {
+      const meter = document.getElementById('swingMeter')
+      if (meter.dataset.phase !== 'power') throw Error('Power expired before the swing guard settled')
+      const recent = window.__astralinksPerf.snapshot().frames.slice(-6)
+      return recent.length === 6 && recent.every((f) => f.reason === 'swing-guard' && f.rafDt <= 50)
+    },
+    null,
+    { polling: 'raf', timeout: 3000 },
   )
 }
 
@@ -140,12 +132,16 @@ async function measureHole(context, layout, maxTris) {
         const track = meterEl.querySelector('.meter-track')
         const needle = document.getElementById('swingNeedle')
         const samples = []
+        // Anchor the ±29 ms window to the input, just like swingTiming.
+        // The first rAF may be late and is not the start of the downswing.
         let strikeStart = null
+        document.getElementById('swing').addEventListener('pointerdown', () => {
+          strikeStart = performance.now()
+        }, { capture: true, once: true })
         const deadline = performance.now() + 1400
         function tick(t) {
           const phase = meterEl.dataset.phase
-          if (phase === 'strike') {
-            if (strikeStart === null) strikeStart = t
+          if (phase === 'strike' && strikeStart !== null) {
             const tr = track.getBoundingClientRect()
             const nr = needle.getBoundingClientRect()
             const pct = tr.width > 0 ? ((nr.left + nr.width / 2 - tr.left) / tr.width) * 100 : -1
@@ -187,6 +183,7 @@ async function measureHole(context, layout, maxTris) {
     await page.mouse.up()
     const meter = await page.evaluate(() => window.meterPaint)
 
+    console.log(layout, 'downswing', meter)
     const postSwingSnap = await page.evaluate(() => window.__astralinksPerf.snapshot())
     const swingGuardSkipped = postSwingSnap.frames.filter(
       (f) => f.skipped && f.reason === 'swing-guard',
