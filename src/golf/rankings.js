@@ -6,6 +6,8 @@ import {
   savedRanked,
   saveRanked,
   clearRanked,
+  claimRankedSlot,
+  rankedSlotTicket,
   replayRankedProgress,
   reconcileRankedResume,
   extractCompletedHoles,
@@ -86,7 +88,7 @@ export function writePlayerToken(token, explicitStorage) {
 
 // H8: Strict endpoint-specific success schema validators so malformed or inconsistent
 // 200 payloads never trigger false expiration, corrupt ack counts, or clear recovery data.
-export function isValidStartGame(course, game, expectedCourseId = null) {
+export function isValidStartGame(course, game, expectedCourseId = null, { discardTicket = null } = {}) {
   if (
     !course ||
     !game ||
@@ -98,6 +100,8 @@ export function isValidStartGame(course, game, expectedCourseId = null) {
   ) {
     return false
   }
+  // H8: An explicit replacement MUST return a brand-new ticket, never the discarded ticket.
+  if (discardTicket && game.ticket === discardTicket) return false
   if (expectedCourseId && game.id !== expectedCourseId) return false
   for (const w of game.winds) {
     if (!w || !Number.isFinite(w.heading) || !Number.isFinite(w.mph) || w.mph < 0 || w.mph > 40) {
@@ -129,18 +133,25 @@ export function isValidStartGame(course, game, expectedCourseId = null) {
   return true
 }
 
-export function isValidHoleCheckpoint(data, expectedIndex, expectedHoles) {
+export function isValidHoleCheckpoint(
+  data,
+  expectedIndex,
+  expectedHoles,
+  { expectedPlayer = null, playedHoles = expectedHoles } = {},
+) {
+  const maxAllowedCompleted = Math.min(expectedHoles, playedHoles)
   return Boolean(
     data &&
       typeof data === 'object' &&
       Array.isArray(data.rows) &&
       Array.isArray(data.counts) &&
+      (!expectedPlayer || !data.name || data.name === expectedPlayer) &&
       data.checkpoint &&
       data.checkpoint.acknowledged === true &&
       data.checkpoint.index === expectedIndex &&
       Number.isInteger(data.checkpoint.completedHoles) &&
       data.checkpoint.completedHoles >= expectedIndex + 1 &&
-      data.checkpoint.completedHoles <= expectedHoles &&
+      data.checkpoint.completedHoles <= maxAllowedCompleted &&
       data.checkpoint.holes === expectedHoles,
   )
 }
@@ -175,13 +186,30 @@ export function isValidAuthResponse(data) {
 }
 
 // Pure helper for leaderboard no-active-round pruning (H8 & B5): ONLY strict `activeRound === null`
-// with a verified matching player identity authorizes clearing a pre-request captured save.
-export function pruneStaleBoardSave(courseId, boardData, preLocalSave, { storage } = {}) {
+// with a verified matching player identity AND unchanged session token authorizes clearing.
+export function pruneStaleBoardSave(courseId, boardData, preLocalSave, { storage, preToken = undefined } = {}) {
   if (!preLocalSave || !boardData || boardData.activeRound !== null) return false
+  if (preToken !== undefined && readPlayerToken(storage) !== preToken) return false
   if (typeof boardData.name !== 'string' || !boardData.name) return false
   if (preLocalSave.player && preLocalSave.player !== boardData.name) return false
   clearRanked(courseId, { ticket: preLocalSave.ticket, storage })
   return true
+}
+
+// H11: Complete a recovery rotation safely — ALWAYS retain the rotated replacement credential
+// if no newer authentication replaced `preToken` in the meantime, even if the dialog closed.
+export async function completeRecovery(
+  codeValue,
+  { request = api, storage, preToken = readPlayerToken(storage) } = {},
+) {
+  const data = await request('recover', { code: codeValue })
+  if (!isValidAuthResponse(data)) throw malformedError('Recovery response was invalid.')
+  const tokenStillSame = readPlayerToken(storage) === preToken
+  if (!tokenStillSame) {
+    return { applied: false, persisted: false, data }
+  }
+  const persisted = writePlayerToken(data.token, storage)
+  return { applied: true, persisted, data }
 }
 
 function malformedError(message = 'Unexpected server response. Your local progress is kept — please try again.') {
@@ -269,7 +297,12 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
         shots: completed[index],
       })
       if (game._finished || game.ticket !== ticket || !isCurrent()) break
-      if (!isValidHoleCheckpoint(data, index, course.holes.length)) {
+      if (
+        !isValidHoleCheckpoint(data, index, course.holes.length, {
+          expectedPlayer: game.player || null,
+          playedHoles: completed.length,
+        })
+      ) {
         throw malformedError('Unexpected checkpoint response. Your local progress is kept — please retry.')
       }
       lastBoard = data
@@ -336,16 +369,18 @@ export async function executeRankedResume(
 ) {
   const route = official.get(courseId)
   if (!route || courseId === 'daily') return null
+  const preToken = readPlayerToken(storage)
   const preLocal = savedRanked(courseId, { storage, player: expectedPlayer })
   const preTicket = preLocal?.ticket || null
   let game
   try {
     game = await request(courseId + '/start', { resume: true })
   } catch (err) {
-    // B5: Only delete a pre-captured save on confirmed terminal expiration when identity is verified.
-    // Never delete a player-owned save when expectedPlayer is unknown.
+    // B5: Only delete a pre-captured save on confirmed terminal expiration when identity AND
+    // current authenticated token are unchanged (prevents cross-tab token switch from deleting A's save).
+    const tokenUnchanged = readPlayerToken(storage) === preToken
     const ownerVerified = preLocal && (!preLocal.player || (expectedPlayer && preLocal.player === expectedPlayer))
-    if (isCurrent() && err instanceof ApiError && err.kind === 'expired' && preTicket && ownerVerified) {
+    if (isCurrent() && tokenUnchanged && err instanceof ApiError && err.kind === 'expired' && preTicket && ownerVerified) {
       clearRanked(courseId, { ticket: preTicket, storage })
     }
     throw err
@@ -354,10 +389,10 @@ export async function executeRankedResume(
   if (!isValidStartGame(route, game, courseId)) {
     throw malformedError()
   }
-  // B5: Revalidate current storage right before launch — if a replacement round B was saved
-  // while this resume request was in flight, abort launching obsolete round A.
-  const liveLocal = savedRanked(courseId, { storage })
-  if (liveLocal && liveLocal.ticket !== game.ticket) {
+  // B5: Revalidate live slot ownership right before launch (including 0-shot replacement claims!)
+  // so a stale successful resume A can never reclaim a slot already replaced by B.
+  const liveTicket = rankedSlotTicket(courseId, { storage })
+  if (liveTicket && liveTicket !== game.ticket) {
     return null
   }
   const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
@@ -374,6 +409,34 @@ export async function executeRankedResume(
     },
     source: restored.source,
   }
+}
+
+// Pure testable replacement helper (B5 & H8): validates new replacement ticket differs from
+// discardTicket and atomically claims the local slot (even at 0 shots) before returning.
+export async function executeRankedReplace(
+  courseId,
+  discardTicket,
+  {
+    request = api,
+    storage,
+    playerName = null,
+  } = {},
+) {
+  const route = official.get(courseId)
+  if (!route || courseId === 'daily') return null
+  const game = await request(courseId + '/start', { discardTicket })
+  if (!isValidStartGame(route, game, courseId, { discardTicket })) {
+    throw malformedError('Replacement response was invalid. Your existing round is kept.')
+  }
+  const nextGame = {
+    ...game,
+    player: playerName,
+    shots: [],
+    holeStart: 0,
+    ackedHoles: 0,
+  }
+  claimRankedSlot(nextGame, { storage, replaceTicket: discardTicket })
+  return nextGame
 }
 
 function render(board, course, intro) {
@@ -462,6 +525,7 @@ export function rankings(menu, start, practice) {
     playerName = null,
     resumableInfo = null,
     confirmingDiscard = false,
+    recovering = false,
     revision = 0
   const status = $('boardStatus')
   const picker = $('boardHole')
@@ -536,7 +600,8 @@ export function rankings(menu, start, practice) {
     if (!dialog.open) dialog.showModal()
     busy(false)
     try {
-      const hasToken = Boolean(readPlayerToken())
+      const preToken = readPlayerToken()
+      const hasToken = Boolean(preToken)
       const capturedCourseId = id
       // B5: Capture pre-request local save ticket BEFORE awaiting leaderboard response.
       const preLocalSave = capturedCourseId !== 'daily' ? savedRanked(capturedCourseId) : null
@@ -562,8 +627,8 @@ export function rankings(menu, start, practice) {
         if (data.activeRound) {
           resumableInfo = buildResumableInfo(capturedCourseId, data.activeRound, data.name)
         } else if (selected === '' && data.activeRound === null) {
-          // H8 & B5: ONLY strict activeRound === null with matching player prunes pre-request save.
-          pruneStaleBoardSave(capturedCourseId, data, preLocalSave)
+          // H8 & B5: ONLY strict activeRound === null with matching player & unchanged token prunes.
+          pruneStaleBoardSave(capturedCourseId, data, preLocalSave, { preToken })
           resumableInfo = null
         } else if (selected === '') {
           resumableInfo = null
@@ -606,7 +671,12 @@ export function rankings(menu, start, practice) {
     practice(dailyHole(Date.parse(date)))
   }
   $('rankings').onclick = () => open(menu.current().id)
-  $('boardClose').onclick = () => dialog.close()
+  $('boardClose').onclick = () => {
+    if (!recovering) dialog.close()
+  }
+  dialog.oncancel = (e) => {
+    if (recovering) e.preventDefault()
+  }
   dialog.onclose = () => {
     revision++
     $('recoveryCode').value = ''
@@ -644,24 +714,26 @@ export function rankings(menu, start, practice) {
   }
   $('recovery').onsubmit = async (e) => {
     e.preventDefault()
-    if (code.readOnly) return
+    if (code.readOnly || recovering) return
     const version = revision
     const capturedCourseId = id
     const capturedIntro = intro
+    const preToken = readPlayerToken()
+    recovering = true
     busy(true)
     try {
-      const data = await api('recover', { code: code.value })
-      // H11 & B5: Check revision BEFORE mutating credentials so delayed responses cannot clobber newer auth.
-      if (version !== revision) return
-      if (!isValidAuthResponse(data)) throw malformedError('Recovery response was invalid.')
-      const persisted = writePlayerToken(data.token)
-      const warning = persisted
+      // H11: Always retain the rotated credential if no newer auth replaced preToken,
+      // even if the dialog closed while the request was in flight.
+      const outcome = await completeRecovery(code.value, { preToken })
+      if (!outcome.applied || version !== revision || !dialog.open) return
+      const warning = outcome.persisted
         ? ''
         : 'Signed in for this tab, but browser storage is blocked. Select Get recovery code before closing this tab.'
       await open(capturedCourseId, capturedIntro, '', warning)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
+      recovering = false
       if (version === revision) busy(false)
     }
   }
@@ -691,6 +763,7 @@ export function rankings(menu, start, practice) {
     status.textContent = resume ? 'Resuming ranked round…' : 'Preparing the first tee…'
     const capturedCourseId = id
     const capturedPlayer = playerName
+    const preToken = readPlayerToken()
     const preLocal =
       capturedCourseId !== 'daily'
         ? savedRanked(capturedCourseId, { player: capturedPlayer })
@@ -701,10 +774,11 @@ export function rankings(menu, start, practice) {
       if (needsNickname) {
         const name = $('handle').value.trim()
         const player = await api('players', { name })
-        // H11 & B5: Check navigation revision BEFORE mutating credentials.
-        if (version !== revision || id !== capturedCourseId) return
         if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
-        const persisted = writePlayerToken(player.token)
+        // H11: Retain newly minted token if no newer auth replaced preToken; only touch UI if revision matches.
+        let persisted = true
+        if (readPlayerToken() === preToken) persisted = writePlayerToken(player.token)
+        if (version !== revision || id !== capturedCourseId) return
         playerName = player.name
         needsNickname = false
         render({ ...player, date, rows: [] }, official.get(capturedCourseId), intro)
@@ -728,16 +802,16 @@ export function rankings(menu, start, practice) {
               : {}
       const game = await api(capturedCourseId + '/start', payload)
       if (version !== revision || id !== capturedCourseId || !dialog.open) return
-      if (!isValidStartGame(route, game, capturedCourseId)) throw malformedError()
+      if (!isValidStartGame(route, game, capturedCourseId, { discardTicket })) throw malformedError()
       if (capturedCourseId === 'daily') {
         dialog.close()
         start({ ...game, shots: [] })
         return
       }
       if (resume) {
-        // B5: Revalidate live storage ticket right before launching resumed round.
-        const liveLocal = savedRanked(capturedCourseId)
-        if (liveLocal && liveLocal.ticket !== game.ticket) return
+        // B5: Revalidate live slot ticket (including 0-shot replacement claims!) right before launch.
+        const liveTicket = rankedSlotTicket(capturedCourseId)
+        if (liveTicket && liveTicket !== game.ticket) return
         const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
         const restored = reconcileRankedResume(route, game, matchingLocal)
         if (!restored) {
@@ -756,12 +830,9 @@ export function rankings(menu, start, practice) {
         }
         return
       }
-      if (discardTicket) clearRanked(capturedCourseId, { ticket: discardTicket })
-      else if (preLocal && (!preLocal.player || preLocal.player === playerName)) {
-        clearRanked(capturedCourseId, { ticket: preLocal.ticket })
-      }
-      dialog.close()
-      start({
+      // B5: Atomically claim local slot ownership immediately (even at 0 shots) so a delayed
+      // stale resume for the replaced ticket can never reclaim the empty slot before shot 1.
+      const startedGame = {
         ...game,
         player: playerName,
         shots: [],
@@ -770,7 +841,12 @@ export function rankings(menu, start, practice) {
         ...(memoryTokenOverridesStorage
           ? { storageWarning: 'Browser storage is blocked; get a recovery code on Leaderboard before closing this tab.' }
           : {}),
+      }
+      claimRankedSlot(startedGame, {
+        replaceTicket: discardTicket || (preLocal && (!preLocal.player || preLocal.player === playerName) ? preLocal.ticket : null),
       })
+      dialog.close()
+      start(startedGame)
     } catch (err) {
       if (version !== revision || id !== capturedCourseId) return
       if (err instanceof ApiError && err.code === 'active_round' && err.data?.activeRound) {
@@ -784,8 +860,9 @@ export function rankings(menu, start, practice) {
         return
       }
       if (resume && err instanceof ApiError && err.kind === 'expired') {
+        const tokenUnchanged = readPlayerToken() === preToken
         const ownerVerified = preLocal && (!preLocal.player || (capturedPlayer && preLocal.player === capturedPlayer))
-        if (preTicket && ownerVerified) clearRanked(capturedCourseId, { ticket: preTicket })
+        if (tokenUnchanged && preTicket && ownerVerified) clearRanked(capturedCourseId, { ticket: preTicket })
         applyResumableUI(null, err.message)
         return
       }

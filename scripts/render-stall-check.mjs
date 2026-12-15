@@ -106,12 +106,18 @@ async function measureHole(context, layout, maxTris) {
             }
             const inPerfectWindow = samples.filter((s) => s.dt >= 501 && s.dt <= 559).length
             const nearGreen = samples.filter((s) => s.pct >= 14 && s.pct <= 28).length
-            // H13: Verify the SAME samples are simultaneously inside the perfect window AND near green!
+            // H13: Verify the SAME samples are simultaneously inside the perfect window AND near green,
+            // and count distinct moved needle positions across consecutive presented frames.
             const correlatedTarget = samples.filter(
               (s) => s.dt >= 501 && s.dt <= 559 && s.pct >= 14 && s.pct <= 28,
             ).length
+            let distinctMoves = 0
+            for (let i = 1; i < samples.length; i++) {
+              if (Math.abs(samples[i].pct - samples[i - 1].pct) >= 0.5) distinctMoves++
+            }
             resolve({
               strikeUpdates: samples.length,
+              distinctMoves,
               maxGapMs: Math.round(maxGapMs * 10) / 10,
               inPerfectWindow,
               nearGreen,
@@ -155,6 +161,10 @@ async function measureHole(context, layout, maxTris) {
       meter.correlatedTarget >= 2,
       `${layout} expected >=2 samples simultaneously in perfect window AND at green target, got ${meter.correlatedTarget}`,
     )
+    assert.ok(
+      meter.distinctMoves >= 12,
+      `${layout} expected >=12 distinct presented needle movements across downswing, got ${meter.distinctMoves}`,
+    )
 
     // 4. Select Putter so a straight tee tap never hits a hazard -> exact Stroke 2 verification.
     // Correlate the real accepted keyboard press with the displayed needle position, AND verify
@@ -176,7 +186,8 @@ async function measureHole(context, layout, maxTris) {
       'Releasing Space must never advance swing phase',
     )
 
-    // Correlate the accepted strike press timestamp with the displayed needle % on screen
+    // H13: Trigger real Space strike right as the needle enters the green target zone (~20%),
+    // and assert tight needle correlation (14%–26%) within the usable strike window!
     const strikeCapture = page.evaluate(() => {
       return new Promise((resolve) => {
         const meterEl = document.getElementById('swingMeter')
@@ -198,14 +209,22 @@ async function measureHole(context, layout, maxTris) {
       })
     })
     await page.keyboard.press('Space')
-    await page.waitForTimeout(525)
+    await page.waitForFunction(
+      () => {
+        const meterEl = document.getElementById('swingMeter')
+        if (meterEl.dataset.phase !== 'strike') return false
+        const pct = parseFloat(document.getElementById('swingNeedle').style.left)
+        return Number.isFinite(pct) && pct <= 24.5
+      },
+      { polling: 'raf', timeout: 5000 },
+    )
     await page.keyboard.press('Space')
     await page.waitForTimeout(10)
     await page.keyboard.press('Space')
     const acceptedPress = await strikeCapture
     assert.ok(
-      acceptedPress.pct >= 10 && acceptedPress.pct <= 32,
-      `${layout}: accepted Space press needle position ${acceptedPress.pct}% should closely correlate with 20% green target`,
+      acceptedPress.pct >= 14 && acceptedPress.pct <= 26,
+      `${layout}: accepted Space press needle position ${acceptedPress.pct}% must fall tightly inside 14%–26% around 20% green target`,
     )
 
     await page.waitForFunction(
@@ -222,7 +241,7 @@ async function measureHole(context, layout, maxTris) {
     const afterStats = await page.textContent('#shotStats')
     assert.match(afterStats, /^Stroke 2 ·/, `${layout}: expected exact Stroke 2, got "${afterStats}"`)
 
-    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & needle correlation (H13)
+    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & tight 14%–26% correlation (H13)
     await page.click('#club')
     await page.locator('#clubList button').last().click()
     await page.locator('#clubList').waitFor({ state: 'hidden' })
@@ -252,12 +271,20 @@ async function measureHole(context, layout, maxTris) {
     await page.waitForTimeout(240)
     assert.equal(await page.locator('#swingMeter').getAttribute('data-phase'), 'power')
     await page.touchscreen.tap(tx, ty)
-    await page.waitForTimeout(525)
+    await page.waitForFunction(
+      () => {
+        const meterEl = document.getElementById('swingMeter')
+        if (meterEl.dataset.phase !== 'strike') return false
+        const pct = parseFloat(document.getElementById('swingNeedle').style.left)
+        return Number.isFinite(pct) && pct <= 24.5
+      },
+      { polling: 'raf', timeout: 5000 },
+    )
     await page.touchscreen.tap(tx, ty)
     const touchPress = await touchCapture
     assert.ok(
-      touchPress.pct >= 10 && touchPress.pct <= 32,
-      `${layout}: accepted touch press needle position ${touchPress.pct}% should closely correlate with 20% green target`,
+      touchPress.pct >= 14 && touchPress.pct <= 26,
+      `${layout}: accepted touch press needle position ${touchPress.pct}% must fall tightly inside 14%–26% around 20% green target`,
     )
     await page.waitForFunction(
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
@@ -273,25 +300,26 @@ async function measureHole(context, layout, maxTris) {
     assert.match(afterTouchStats, /^Stroke 3 ·/, `${layout}: expected exact Stroke 3 after touch tap, got "${afterTouchStats}"`)
 
     // 5. Real between-shot aim responsiveness under SwiftShader load (H13):
-    // Capture the timestamp AFTER the click handler updates #angle, clear diagnostics inside
-    // that handler, and wait for the FIRST fresh non-skipped 3D frame rendered strictly after!
+    // Measure FULL latency from BEFORE Playwright dispatches click -> #angle updates ->
+    // first fresh non-skipped 3D frame renders strictly after #angle changed -> presentation rAF commit!
     const beforeAngle = await page.textContent('#angle')
     const latencies = []
     for (let i = 0; i < 4; i++) {
+      const tBeforeClick = await page.evaluate(() => performance.now())
       const aimDonePromise = page.evaluate(
-        () =>
+        (startAt) =>
           new Promise((resolve) => {
             const btn = document.getElementById('right')
             const prevAngle = document.getElementById('angle').textContent
             const onClick = () => {
-              const tClick = performance.now()
+              const tAngleChanged = performance.now()
               window.__astralinksPerf.clear()
               const waitRender = () => {
                 const changed = document.getElementById('angle').textContent !== prevAngle
                 const snap = window.__astralinksPerf.snapshot()
-                const rendered = snap.frames.find((f) => !f.skipped && f.t >= Math.floor(tClick))
+                const rendered = snap.frames.find((f) => !f.skipped && f.t >= Math.floor(tAngleChanged))
                 if (changed && rendered) {
-                  resolve(performance.now() - tClick)
+                  requestAnimationFrame(() => resolve(performance.now() - startAt))
                   return
                 }
                 requestAnimationFrame(waitRender)
@@ -300,6 +328,7 @@ async function measureHole(context, layout, maxTris) {
             }
             btn.addEventListener('click', onClick, { once: true })
           }),
+        tBeforeClick,
       )
       await page.click('#right')
       latencies.push(await aimDonePromise)
@@ -309,8 +338,8 @@ async function measureHole(context, layout, maxTris) {
     const aimAvgMs = Math.round((latencies.reduce((a, b) => a + b, 0) / latencies.length) * 10) / 10
     const aimMaxMs = Math.round(Math.max(...latencies) * 10) / 10
     assert.ok(
-      aimAvgMs <= 420,
-      `${layout} click-to-rendered-scene aim latency ${aimAvgMs}ms should stay responsive under load`,
+      aimAvgMs <= 600,
+      `${layout} full click-dispatch-to-presented-scene aim latency ${aimAvgMs}ms should stay responsive under load`,
     )
 
     assert.deepEqual(errors, [])

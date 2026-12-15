@@ -205,6 +205,42 @@ function writeRankedMap(map, explicitStorage) {
   }
 }
 
+export function rankedSlotTicket(courseId, { storage, now = Date.now() } = {}) {
+  if (!courseId) return null
+  const map = readRankedMap(storage)
+  const entry = map[courseId]
+  if (!entry || typeof entry.ticket !== 'string' || !entry.ticket) return null
+  if (Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS) return null
+  return entry.ticket
+}
+
+// B5: Immediately establish ownership of a course's local ranked slot on replacement/start
+// (even at 0 shots before the first stroke) so a delayed stale resume can never reclaim the slot.
+export function claimRankedSlot(
+  ranked,
+  { storage, now = Date.now(), replaceTicket = null } = {},
+) {
+  if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
+  if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
+  const course = rankedCourses.get(ranked.id)
+  if (!validWinds(ranked.winds, course.holes.length)) return false
+  const map = readRankedMap(storage)
+  const existing = map[ranked.id]
+  if (replaceTicket && existing && existing.ticket !== replaceTicket && existing.ticket !== ranked.ticket) {
+    return false
+  }
+  map[ranked.id] = {
+    id: ranked.id,
+    ticket: ranked.ticket,
+    ...(typeof ranked.player === 'string' && ranked.player ? { player: ranked.player } : {}),
+    winds: ranked.winds,
+    shots: Array.isArray(ranked.shots) ? ranked.shots.map(cleanShot) : [],
+    ackedHoles: Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0,
+    savedAt: now,
+  }
+  return writeRankedMap(map, storage)
+}
+
 export function savedRanked(courseId = null, { storage, now = Date.now(), player = null } = {}) {
   const map = readRankedMap(storage)
   const valid = []
@@ -217,7 +253,6 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
       typeof entry.ticket !== 'string' ||
       !entry.ticket ||
       !Array.isArray(entry.shots) ||
-      !entry.shots.length ||
       !validWinds(entry.winds, course.holes.length) ||
       (Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS)
     ) {
@@ -225,6 +260,8 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
       pruned = true
       continue
     }
+    // Keep fresh 0-shot ownership claims in storage without surfacing them as Clubhouse resume buttons.
+    if (!entry.shots.length) continue
     const replayed = replayRankedProgress(course, entry.winds, entry.shots)
     if (!replayed) {
       delete map[id]

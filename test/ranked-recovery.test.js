@@ -21,6 +21,8 @@ import {
   syncRankedCheckpoints,
   submitRankedFinish,
   executeRankedResume,
+  executeRankedReplace,
+  completeRecovery,
   writePlayerToken,
   readPlayerToken,
   resetTokenMemory,
@@ -724,5 +726,143 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   assert.equal(readPlayerToken(quotaStorage), staleTokenA)
   assert.equal(writePlayerToken(freshTokenB, quotaStorage), false)
   assert.equal(readPlayerToken(quotaStorage), freshTokenB, 'in-memory replacement B must override stale readable A')
+  resetTokenMemory()
+
+  // B5 Review 4 #1: Delay resume A -> explicitly replace A with B (0 shots!) -> release A BEFORE B's first shot
+  // -> obsolete A MUST abort launch, A shot write MUST fail, B saves 2 shots & resumes cleanly!
+  const slotStorage = memoryStorage()
+  writePlayerToken(staleTokenA, slotStorage)
+  const roundA = {
+    id: 'stock',
+    ticket: 'ticket-A-rev4',
+    player: 'QueueTester',
+    winds: started2.winds,
+    shots: Array(12).fill(bump),
+    ackedHoles: 0,
+  }
+  saveRanked(roundA, { storage: slotStorage })
+  let releaseResumeA4
+  const delayedResumeA4 = executeRankedResume('stock', {
+    storage: slotStorage,
+    expectedPlayer: 'QueueTester',
+    request: () => new Promise((r) => { releaseResumeA4 = r }),
+  })
+  // Explicit replacement claims slot for B IMMEDIATELY at 0 shots (no empty gap!)
+  const roundB = await executeRankedReplace('stock', 'ticket-A-rev4', {
+    storage: slotStorage,
+    playerName: 'QueueTester',
+    request: async () => ({ id: 'stock', ticket: 'ticket-B-rev4', winds: started2.winds }),
+  })
+  assert.equal(roundB.ticket, 'ticket-B-rev4')
+  assert.equal(savedRanked('stock', { storage: slotStorage }), null, '0-shot claim stays hidden from lobby resume button')
+  // Now release stale resume A BEFORE B takes its first shot
+  releaseResumeA4({
+    id: 'stock',
+    ticket: 'ticket-A-rev4',
+    winds: started2.winds,
+    completedHoles: 1,
+    shots: Array(12).fill(bump),
+  })
+  assert.equal(await delayedResumeA4, null, 'stale resume A must NOT launch after 0-shot replacement B claimed slot')
+  assert.equal(saveRanked({ ...roundA, shots: [...roundA.shots, bump] }, { storage: slotStorage }), false)
+  // Now B takes 2 shots and saves cleanly!
+  roundB.shots.push(bump, bump)
+  assert.equal(saveRanked(roundB, { storage: slotStorage }), true)
+  assert.equal(savedRanked('stock', { storage: slotStorage })?.ticket, 'ticket-B-rev4')
+  assert.equal(savedRanked('stock', { storage: slotStorage })?.shots.length, 2)
+
+  // B5 Review 4 #2: Another tab rotates stored token from A to B while resume A is pending and expires
+  // -> must NOT delete player A's local save!
+  clearRanked('stock', { storage: slotStorage })
+  writePlayerToken(staleTokenA, slotStorage)
+  saveRanked(roundA, { storage: slotStorage })
+  let rejectCrossTab
+  const crossTabResume = executeRankedResume('stock', {
+    storage: slotStorage,
+    expectedPlayer: 'QueueTester',
+    request: () => new Promise((_, rej) => { rejectCrossTab = rej }),
+  })
+  // Simulate another tab switching stored credential to player B
+  slotStorage.setItem('astralinks.player', freshTokenB)
+  rejectCrossTab(new ApiError('Expired', { kind: 'expired', status: 409, code: 'expired' }))
+  await assert.rejects(() => crossTabResume, (err) => err.kind === 'expired')
+  assert.equal(savedRanked('stock', { storage: slotStorage })?.ticket, 'ticket-A-rev4')
+
+  // H8 Review 4 #1: Replacement returning the discarded ticket is rejected without clearing existing save
+  await assert.rejects(
+    () =>
+      executeRankedReplace('stock', 'ticket-A-rev4', {
+        storage: slotStorage,
+        playerName: 'QueueTester',
+        request: async () => ({ id: 'stock', ticket: 'ticket-A-rev4', winds: started2.winds }),
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(savedRanked('stock', { storage: slotStorage })?.ticket, 'ticket-A-rev4')
+
+  // H8 Review 4 #2: Checkpoint naming another player OR claiming 9 completed holes when only 1 hole was played
+  // is rejected without persisting 9 acknowledgements!
+  const oneHoleGame = { ...roundA, ackedHoles: 0 }
+  await assert.rejects(
+    () =>
+      syncRankedCheckpoints(course, oneHoleGame, {
+        storage: slotStorage,
+        request: async () => ({
+          rows: [],
+          counts: Array(13).fill(0),
+          name: 'OtherPlayer',
+          checkpoint: { index: 0, completedHoles: 1, holes: 9, acknowledged: true },
+        }),
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  await assert.rejects(
+    () =>
+      syncRankedCheckpoints(course, oneHoleGame, {
+        storage: slotStorage,
+        request: async () => ({
+          rows: [],
+          counts: Array(13).fill(0),
+          name: 'QueueTester',
+          checkpoint: { index: 0, completedHoles: 9, holes: 9, acknowledged: true },
+        }),
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(oneHoleGame.ackedHoles, 0)
+
+  // H11 Review 4: Delayed recovery response after dialog closes STILL retains the rotated credential
+  // (only skips if a genuinely newer auth already rotated preToken!)
+  resetTokenMemory()
+  const recStorage = memoryStorage()
+  writePlayerToken(staleTokenA, recStorage)
+  const rotatedTokenC = 'c'.repeat(64)
+  let resolveRecovery
+  const pendingRecovery = completeRecovery('deadbeef', {
+    storage: recStorage,
+    preToken: readPlayerToken(recStorage),
+    request: () => new Promise((r) => { resolveRecovery = r }),
+  })
+  // Dialog closes here (no new auth happened) -> token must STILL be saved when server responds!
+  resolveRecovery({ name: 'QueueTester', token: rotatedTokenC })
+  const recOutcome = await pendingRecovery
+  assert.equal(recOutcome.applied, true)
+  assert.equal(recOutcome.persisted, true)
+  assert.equal(readPlayerToken(recStorage), rotatedTokenC)
+
+  // Conversely, if a genuinely newer auth already rotated the token while an older recovery was in flight,
+  // the older recovery does NOT clobber the newer token!
+  const newerTokenD = 'd'.repeat(64)
+  let resolveStaleRecovery
+  const staleRecovery = completeRecovery('oldcode', {
+    storage: recStorage,
+    preToken: rotatedTokenC,
+    request: () => new Promise((r) => { resolveStaleRecovery = r }),
+  })
+  writePlayerToken(newerTokenD, recStorage)
+  resolveStaleRecovery({ name: 'QueueTester', token: 'e'.repeat(64) })
+  const staleRecOutcome = await staleRecovery
+  assert.equal(staleRecOutcome.applied, false)
+  assert.equal(readPlayerToken(recStorage), newerTokenD)
   resetTokenMemory()
 })
