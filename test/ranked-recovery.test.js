@@ -16,6 +16,14 @@ import {
   formatHoleProgress,
   extractCompletedHoles,
 } from '../src/golf/progress.js'
+import {
+  ApiError,
+  syncRankedCheckpoints,
+  submitRankedFinish,
+  executeRankedResume,
+  writePlayerToken,
+  readPlayerToken,
+} from '../src/golf/rankings.js'
 
 function memoryStorage() {
   const map = new Map()
@@ -206,7 +214,8 @@ async function runBackendContract(label, createClient) {
     // Active round still intact after rejected finish
     assert.equal((await api('stock', undefined, token)).activeRound.ticket, started.ticket)
 
-    // 7. H2: Concurrent identical /finish -> idempotent/serialized, single board row, no corruption
+    // 7. H2 & B4: Concurrent identical /finish -> idempotent/serialized, single board row,
+    // AND atomically populates all remaining uncheckpointed individual-hole leaderboards (holes 1..8)!
     const validShots = [...resumed.shots, ...Array(8 * 12).fill(bump)]
     const [f1, f2] = await Promise.all([
       api('stock/finish', { ticket: resumed.ticket, shots: validShots, score: 108 }, token, [200, 409]),
@@ -215,6 +224,10 @@ async function runBackendContract(label, createClient) {
     const winners = [f1, f2].filter((r) => r.score === 108)
     assert.ok(winners.length >= 1, 'at least one concurrent finish must succeed')
     assert.equal((await api('stock', undefined, token)).rows.length, 1)
+    for (let h = 0; h < 9; h++) {
+      const hb = await api('stock/hole?index=' + h, undefined, token)
+      assert.equal(hb.personal?.score, 12, 'finish must backfill hole leaderboard ' + h)
+    }
     // Post-finish /finish with conflicting shots is rejected with 409
     await api('stock/finish', { ticket: resumed.ticket, shots: tamperedShots, score: 108 }, token, 409)
 
@@ -315,4 +328,263 @@ test('Cloudflare Sites Worker D1 rejects stale revision races without partial ho
   const holeBoard = await api('stock/hole?index=0', undefined, token)
   assert.equal(holeBoard.rows.length, 0)
   assert.equal(holeBoard.personal, undefined)
+})
+
+test('Cloudflare Sites Worker D1 enforces H9 auth-on-insert, duplicate-ack ticket guard, and B1 legacy finished rejection', async (t) => {
+  const conn = new DatabaseSync(':memory:')
+  t.after(() => conn.close())
+  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
+  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  const baseDb = makeD1Shim(conn)
+  let rotateBeforeInsert = false
+  let replaceBeforeDupBatch = false
+  const racingDb = {
+    prepare(sqlText) {
+      const prepared = baseDb.prepare(sqlText)
+      return {
+        bind(...args) {
+          const bound = prepared.bind(...args)
+          return {
+            first() {
+              if (rotateBeforeInsert && sqlText.includes('INSERT INTO rounds')) {
+                rotateBeforeInsert = false
+                conn.prepare("UPDATE players SET token = 'rotated-token-hash'").run()
+              }
+              return bound.first()
+            },
+            run: () => bound.run(),
+            all: () => bound.all(),
+          }
+        },
+      }
+    },
+    batch(list) {
+      if (replaceBeforeDupBatch) {
+        replaceBeforeDupBatch = false
+        conn.prepare("UPDATE rounds SET revision = 'new-rev', game = json_set(game, '$.ticket', 'replacement-ticket')").run()
+      }
+      return baseDb.batch(list)
+    },
+  }
+  async function api(path, body, token = '', status = 200) {
+    const res = await worker.fetch(
+      new Request('https://example.org/api/rankings/' + path, {
+        method: body ? 'POST' : 'GET',
+        body: JSON.stringify(body),
+        headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+      }),
+      { DB: racingDb },
+    )
+    assert.equal(res.status, status, path + ' returned ' + res.status)
+    return res.json()
+  }
+
+  // H9 #1: Token rotation immediately before initial INSERT rejects with 401 and inserts 0 rows
+  const p1 = await api('players', { name: 'AuthRace' }, '', 201)
+  rotateBeforeInsert = true
+  const authFailed = await api('stock/start', {}, p1.token, 401)
+  assert.equal(authFailed.code, 'auth')
+  assert.equal(conn.prepare('SELECT count(*) AS n FROM rounds').get().n, 0)
+
+  // H9 #2: Ticket replaced immediately before duplicate active-round checkpoint batch -> 409
+  const p2 = await api('players', { name: 'DupRace' }, '', 201)
+  const started = await api('stock/start', {}, p2.token)
+  await api('stock/hole', { ticket: started.ticket, index: 0, shots: Array(12).fill(bump) }, p2.token)
+  replaceBeforeDupBatch = true
+  const dupRaced = await api('stock/hole', { ticket: started.ticket, index: 0, shots: Array(12).fill(bump) }, p2.token, 409)
+  assert.equal(dupRaced.code, 'conflict')
+
+  // B1: Synthetic legacy finished row lacking holeShots & finalScore rejects conflicting finish with 409
+  const p3 = await api('players', { name: 'LegacyFin' }, '', 201)
+  const legacyStart = await api('stock/start', {}, p3.token)
+  const legacyGame = { id: 'stock', ticket: legacyStart.ticket, winds: legacyStart.winds, done: true }
+  conn
+    .prepare("UPDATE rounds SET score = 99, game = ? WHERE board = 'stock' AND json_extract(game, '$.ticket') = ?")
+    .run(JSON.stringify(legacyGame), legacyStart.ticket)
+  const legacyRetry = await api(
+    'stock/finish',
+    { ticket: legacyStart.ticket, shots: Array(9 * 12).fill(bump), score: 108 },
+    p3.token,
+    409,
+  )
+  assert.equal(legacyRetry.code, 'finished')
+})
+
+test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handling (H8), and storage-blocked tokens (H11)', async (t) => {
+  const course = rankedCourses.get('stock')
+  const conn = new DatabaseSync(':memory:')
+  t.after(() => conn.close())
+  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
+  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  const db = makeD1Shim(conn)
+  const storage = memoryStorage()
+  let token = ''
+  const postedIndices = []
+  let failOnceOnHole = -1
+
+  async function workerRequest(path, body) {
+    if (path === 'stock/hole' && body?.index === failOnceOnHole) {
+      failOnceOnHole = -1
+      throw new ApiError('Temporary 503', { kind: 'server', status: 503 })
+    }
+    if (path === 'stock/hole' && body) postedIndices.push(body.index)
+    const res = await worker.fetch(
+      new Request('https://example.org/api/rankings/' + path, {
+        method: body ? 'POST' : 'GET',
+        body: JSON.stringify(body),
+        headers: {
+          'content-type': 'application/json',
+          ...(token ? { authorization: 'Bearer ' + token } : {}),
+        },
+      }),
+      { DB: db },
+    )
+    const data = await res.json()
+    if (!res.ok) {
+      throw new ApiError(data.error || 'Error', {
+        kind: res.status === 409 && (data.code === 'expired' || data.code === 'finished') ? 'expired' : 'server',
+        status: res.status,
+        code: data.code,
+        data,
+      })
+    }
+    return data
+  }
+
+  token = (await workerRequest('players', { name: 'QueueTester' })).token
+  const started = await workerRequest('stock/start', {})
+  const game = { ...started, player: 'QueueTester', shots: [], ackedHoles: 0 }
+
+  // B4: Initial call with 0 completed holes must NOT permanently lock `_syncing`
+  await syncRankedCheckpoints(course, game, { request: workerRequest, storage })
+  assert.equal(game._syncing, null)
+
+  // B4: Complete all 9 consecutive holes with a transient 503 on hole 2, then retry & finish
+  failOnceOnHole = 2
+  for (let h = 0; h < 9; h++) {
+    game.shots.push(...Array(12).fill(bump))
+    saveRanked(game, { storage })
+    try {
+      await syncRankedCheckpoints(course, game, { request: workerRequest, storage })
+    } catch (err) {
+      assert.equal(h, 2)
+      assert.equal(err.status, 503)
+      // Queue unlocked cleanly after failure; immediate retry drains hole 2!
+      assert.equal(game._syncing, null)
+      await syncRankedCheckpoints(course, game, { request: workerRequest, storage })
+    }
+  }
+  assert.deepEqual(postedIndices, [0, 1, 2, 3, 4, 5, 6, 7, 8])
+  assert.equal(game.ackedHoles, 9)
+  const resumedCheck = await workerRequest('stock/start', { resume: true })
+  assert.equal(resumedCheck.completedHoles, 9)
+
+  // H8: Malformed HTTP 200 `{}` on finish must NOT clear local save
+  await assert.rejects(
+    () => submitRankedFinish(course, game, 108, { request: async () => ({}), storage }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(savedRanked('stock', { storage })?.ticket, game.ticket)
+
+  // Valid finish clears exact ticket
+  const finishRes = await submitRankedFinish(course, game, 108, { request: workerRequest, storage })
+  assert.equal(finishRes.score, 108)
+  assert.equal(savedRanked('stock', { storage }), null)
+
+  // B4: In-flight hole completion drains newly completed holes before resolving
+  const started2 = await workerRequest('stock/start', {})
+  const game2 = { ...started2, player: 'QueueTester', shots: Array(12).fill(bump), ackedHoles: 0 }
+  saveRanked(game2, { storage })
+  let releaseHole0
+  const hole0Gate = new Promise((r) => {
+    releaseHole0 = r
+  })
+  const gatedRequest = async (path, body) => {
+    if (path === 'stock/hole' && body?.index === 0) await hole0Gate
+    return workerRequest(path, body)
+  }
+  const drainPromise = syncRankedCheckpoints(course, game2, { request: gatedRequest, storage })
+  // Complete hole 1 while hole 0 is still in flight
+  game2.shots.push(...Array(12).fill(bump))
+  releaseHole0()
+  await drainPromise
+  assert.equal(game2.ackedHoles, 2)
+
+  // B4: Malformed checkpoint response `{}` must NOT advance ackedHoles
+  game2.shots.push(...Array(12).fill(bump))
+  await assert.rejects(
+    () => syncRankedCheckpoints(course, game2, { request: async () => ({}), storage }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(game2.ackedHoles, 2)
+
+  // B5 Sequence 1: Stale checkpoint A resolving AFTER replacement B is saved must NEVER overwrite B
+  const gameA = {
+    id: 'stock',
+    ticket: 'ticket-A',
+    player: 'QueueTester',
+    winds: started2.winds,
+    shots: Array(12).fill(bump),
+    ackedHoles: 0,
+  }
+  const gameB = {
+    id: 'stock',
+    ticket: 'ticket-B',
+    player: 'QueueTester',
+    winds: started2.winds,
+    shots: [bump, bump],
+    ackedHoles: 0,
+  }
+  saveRanked(gameA, { storage })
+  let resolveCheckpointA
+  const syncA = syncRankedCheckpoints(course, gameA, {
+    storage,
+    request: () => new Promise((r) => { resolveCheckpointA = r }),
+  })
+  saveRanked(gameB, { storage })
+  resolveCheckpointA({
+    rows: [],
+    counts: Array(13).fill(0),
+    checkpoint: { index: 0, completedHoles: 1, holes: 9, acknowledged: true },
+  })
+  await syncA
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+
+  // B5 Monotonicity: older same-ticket save with fewer shots cannot regress newer 4-shot save
+  saveRanked({ ...gameB, shots: [bump, bump, bump, bump] }, { storage })
+  saveRanked({ ...gameB, shots: [bump] }, { storage })
+  assert.equal(savedRanked('stock', { storage })?.shots.length, 4)
+
+  // B5 Sequence 2 & 3 + H8: Resume with stale expiration or malformed 200 preserves replacement B
+  let rejectResumeA
+  saveRanked(gameA, { storage })
+  const resumeA = executeRankedResume('stock', {
+    storage,
+    expectedPlayer: 'QueueTester',
+    request: () => new Promise((_, rej) => { rejectResumeA = rej }),
+  })
+  saveRanked(gameB, { storage })
+  rejectResumeA(new ApiError('Expired', { kind: 'expired', status: 409, code: 'expired' }))
+  await assert.rejects(() => resumeA, (err) => err.kind === 'expired')
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+
+  // H8: Resume receiving HTTP 200 `{}` preserves local save B
+  await assert.rejects(
+    () => executeRankedResume('stock', { storage, request: async () => ({}) }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+
+  // H11: Blocked storage retains usable in-memory token without wiping existing saves
+  const throwingStorage = {
+    getItem: () => null,
+    setItem: () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    },
+    removeItem: () => {},
+  }
+  const freshToken = 'f'.repeat(64)
+  assert.equal(writePlayerToken(freshToken, throwingStorage), false)
+  assert.equal(readPlayerToken(throwingStorage), freshToken)
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
 })

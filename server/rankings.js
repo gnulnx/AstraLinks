@@ -423,12 +423,20 @@ export function rankings(directory, clock = Date.now) {
           body: { error: 'This round changed in another tab. Reopen the board.', code: 'conflict' },
         }
       }
+      const prevCompleted = fresh.completedHoles ?? 0
       fresh.holeShots = evalResult.holeShots
       fresh.completedHoles = course.holes.length
       fresh.finalScore = evalResult.score
       fresh.done = true
       fresh.revision = secret()
       fresh.result = record(board, player.id, evalResult.score)
+      // B4: Atomically populate any individual-hole leaderboard records not yet checkpointed.
+      for (let h = prevCompleted; h < course.holes.length; h++) {
+        const entry = rankedHole(board, h)
+        if (entry && evalResult.holeResults?.[h]) {
+          recordHole(entry.key, player, evalResult.holeResults[h])
+        }
+      }
       save(board, player.id, fresh)
       return { status: 200, body: fresh.result }
     })

@@ -142,10 +142,10 @@ export async function rankings(request, db, route) {
     reply(holeBoard(rows.results, counts.results, player, personal?.results[0]))
   if (!write && hole) return holeReply(await db.batch(holeReads()))
   // A competing start, swing or deletion must not be able to commit a stale replay.
-  const guardRound = (condition, value) => ({
+  const guardRound = (condition, ...values) => ({
     statement: `SELECT 1 FROM rounds r JOIN players p ON p.id=r.player
       WHERE r.board=? AND r.player=? AND ${condition} AND p.token=?`,
-    values: [board, player.id, value, key],
+    values: [board, player.id, ...values, key],
   })
   const writeHole = (which, result, guard) =>
     holeWrites(which.key, player.id, result, guard).map(({ statement, values }) => sql(statement, ...values))
@@ -194,15 +194,24 @@ export async function rankings(request, db, route) {
     if (daily) {
       const game = { id, ticket: secret(), winds: [daily.wind], date: board, round: { ...newRound(course), wind: daily.wind } }
       const row = await sql(
-        `INSERT INTO rounds(board,player,revision,updated,game) VALUES(?,?,?,?,?)
+        `INSERT INTO rounds(board,player,revision,updated,game)
+        SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM players WHERE id=? AND token=?)
         ON CONFLICT(board,player) DO NOTHING RETURNING game`,
         board,
         player.id,
         secret(),
         Date.now(),
         JSON.stringify(game),
+        player.id,
+        key,
       ).first()
-      const started = JSON.parse((row || (await get())).game)
+      if (!row) {
+        const stillAuth = await sql('SELECT id FROM players WHERE id=? AND token=?', player.id, key).first()
+        if (!stillAuth) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
+      }
+      const existing = row || (await get())
+      if (!existing) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
+      const started = JSON.parse(existing.game)
       if (started.done) started.result = { ...(await best()), improved: started.improved }
       return reply(publicGame(started))
     }
@@ -225,16 +234,22 @@ export async function rankings(request, db, route) {
     const game = { id, ticket: secret(), winds: course.holes.map(newWind) }
     const nextRevision = secret()
     if (!existingRow) {
+      // H9: Guard initial round insertion with current player/token check at commit time.
       const inserted = await sql(
-        `INSERT INTO rounds(board,player,revision,updated,game) VALUES(?,?,?,?,?)
+        `INSERT INTO rounds(board,player,revision,updated,game)
+        SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM players WHERE id=? AND token=?)
         ON CONFLICT(board,player) DO NOTHING RETURNING game`,
         board,
         player.id,
         nextRevision,
         now,
         JSON.stringify(game),
+        player.id,
+        key,
       ).first()
       if (!inserted) {
+        const stillAuth = await sql('SELECT id FROM players WHERE id=? AND token=?', player.id, key).first()
+        if (!stillAuth) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
         const raced = await get()
         const racedGame = raced ? JSON.parse(raced.game) : null
         if (racedGame && !racedGame.done && !racedGame.result) {
@@ -311,7 +326,21 @@ export async function rankings(request, db, route) {
           },
         })
       }
-      const [rows, counts, personal] = await db.batch(holeReads())
+      // H9: Verify authenticated player, ticket, and revision inside the duplicate-ack batch.
+      const activeGuard = guardRound(
+        "r.revision=? AND json_extract(r.game,'$.ticket')=?",
+        current.revision,
+        body.ticket,
+      )
+      const [stillActive, rows, counts, personal] = await db.batch([
+        sql(activeGuard.statement, ...activeGuard.values),
+        ...holeReads(),
+      ])
+      if (!stillActive.results.length) {
+        const stillAuth = await sql('SELECT id FROM players WHERE id=? AND token=?', player.id, key).first()
+        if (!stillAuth) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
+        return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
+      }
       return reply({
         ...holeBoard(rows.results, counts.results, player, personal?.results[0]),
         checkpoint: {
@@ -361,6 +390,7 @@ export async function rankings(request, db, route) {
   let score
   let dailyResult
   let finishEval
+  let prevCompletedHoles = 0
   if (daily && action === 'shot') {
     if (game.last && game.round.turn === body.turn + 1) {
       if (game.done) game.result = { ...(await best()), improved: true }
@@ -379,6 +409,7 @@ export async function rankings(request, db, route) {
     finishEval = evaluateFinishSubmission(game, course, body.shots, body.score)
     if (!finishEval.ok) return fail(finishEval.error, finishEval.status, { code: finishEval.code })
     if (finishEval.idempotent && game.done) return reply({ ...(await best()), improved: game.improved })
+    prevCompletedHoles = game.completedHoles ?? 0
     score = finishEval.score
     game.holeShots = finishEval.holeShots
     game.completedHoles = course.holes.length
@@ -405,6 +436,18 @@ export async function rankings(request, db, route) {
     const guard = guardRound('r.revision=?', revision)
     const writes = writeHole(rankedHole('daily', 0, daily), dailyResult, guard)
     const [result] = await db.batch([update, ...writes])
+    updated = result.results[0]
+  } else if (finishEval?.holeResults) {
+    // B4: Atomically populate any uncheckpointed individual-hole leaderboard entries in the finish batch.
+    const guard = guardRound('r.revision=?', revision)
+    const holeWriteStatements = []
+    for (let h = prevCompletedHoles; h < course.holes.length; h++) {
+      const entry = rankedHole(id, h)
+      if (entry && finishEval.holeResults[h]) {
+        holeWriteStatements.push(...writeHole(entry, finishEval.holeResults[h], guard))
+      }
+    }
+    const [result] = await db.batch([update, ...holeWriteStatements])
     updated = result.results[0]
   } else updated = await update.first()
   if (!updated)

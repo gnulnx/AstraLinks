@@ -1,4 +1,3 @@
-import './rankings.css'
 import { dailyHole } from './daily.js'
 import { routeFor } from './highlights.js'
 import { rankedCourses, holeNumber } from './course.js'
@@ -16,6 +15,8 @@ const $ = (id) => document.getElementById(id)
 const official = new Map([['daily', dailyHole().course], ...rankedCourses])
 const key = 'astralinks.player'
 let diagnostics = null
+// H11: Retain usable in-memory credential when localStorage persistence fails.
+let memoryToken = null
 
 export function setRankingsDiagnostics(diag) {
   diagnostics = diag
@@ -44,17 +45,21 @@ function classifyError(status, code) {
   return 'server'
 }
 
-function readPlayerToken() {
+export function readPlayerToken(explicitStorage) {
   try {
-    return safeStorage()?.getItem(key) || null
-  } catch {
-    return null
-  }
+    const stored = safeStorage(explicitStorage)?.getItem(key)
+    if (stored) {
+      memoryToken = stored
+      return stored
+    }
+  } catch {}
+  return memoryToken
 }
 
-function writePlayerToken(token) {
+export function writePlayerToken(token, explicitStorage) {
+  memoryToken = token || null
   try {
-    const storage = safeStorage()
+    const storage = safeStorage(explicitStorage)
     if (!storage) return false
     if (token) storage.setItem(key, token)
     else storage.removeItem(key)
@@ -64,11 +69,70 @@ function writePlayerToken(token) {
   }
 }
 
+// H8: Endpoint-specific success schema validators so malformed 200 payloads (e.g. {})
+// never trigger false expiration or clear recovery data.
+export function isValidStartGame(course, game) {
+  return Boolean(
+    course &&
+      game &&
+      typeof game === 'object' &&
+      typeof game.ticket === 'string' &&
+      game.ticket.length > 0 &&
+      Array.isArray(game.winds) &&
+      game.winds.length === course.holes.length &&
+      (game.shots === undefined || Array.isArray(game.shots)),
+  )
+}
+
+export function isValidHoleCheckpoint(data, expectedIndex, expectedHoles) {
+  return Boolean(
+    data &&
+      typeof data === 'object' &&
+      Array.isArray(data.rows) &&
+      Array.isArray(data.counts) &&
+      data.checkpoint &&
+      data.checkpoint.acknowledged === true &&
+      data.checkpoint.index === expectedIndex &&
+      Number.isInteger(data.checkpoint.completedHoles) &&
+      data.checkpoint.completedHoles >= expectedIndex + 1 &&
+      data.checkpoint.holes === expectedHoles,
+  )
+}
+
+export function isValidFinishResult(result) {
+  return Boolean(
+    result &&
+      typeof result === 'object' &&
+      typeof result.name === 'string' &&
+      result.name.length > 0 &&
+      Number.isInteger(result.rank) &&
+      result.rank >= 1 &&
+      Number.isInteger(result.score) &&
+      result.score >= 1,
+  )
+}
+
+export function isValidAuthResponse(data) {
+  return Boolean(
+    data &&
+      typeof data === 'object' &&
+      typeof data.token === 'string' &&
+      /^[0-9a-f]{64}$/.test(data.token) &&
+      typeof data.name === 'string' &&
+      data.name.length > 0,
+  )
+}
+
+function malformedError(message = 'Unexpected server response. Your local progress is kept — please try again.') {
+  return new ApiError(message, { kind: 'server', code: 'malformed' })
+}
+
 async function api(path, body) {
   const token = readPlayerToken()
   const method = body ? 'POST' : 'GET'
   const url = '/api/rankings/' + path
-  const reqId = diagnostics?.beginRequest(method, url) ?? null
+  // M5: Zero request instrumentation work while diagnostics is disabled.
+  const reqId = diagnostics?.enabled ? diagnostics.beginRequest(method, url) : null
   let status = null
   let ok = false
   let errorTag = null
@@ -97,7 +161,7 @@ async function api(path, body) {
     } catch {
       data = null
     }
-    if (!response.ok || !data) {
+    if (!response.ok || !data || typeof data !== 'object') {
       const code = data?.code || null
       const kind = !response.ok ? classifyError(status, code) : 'server'
       errorTag = code || kind
@@ -111,7 +175,7 @@ async function api(path, body) {
     ok = true
     return data
   } finally {
-    diagnostics?.endRequest(reqId, { status, ok, error: errorTag })
+    if (reqId !== null) diagnostics?.endRequest(reqId, { status, ok, error: errorTag })
   }
 }
 
@@ -119,36 +183,116 @@ export function dailyShot(game, turn, input) {
   return api('daily/shot', { ticket: game.ticket, turn, input })
 }
 
-// Persist completed ranked hole checkpoints strictly in order, independent of leaderboard UI.
-export function syncRankedCheckpoints(course, game) {
-  if (!game || !course || game.id === 'daily' || !game.ticket) return Promise.resolve({ ackedHoles: 0 })
+// B4 & B5: Persist completed ranked hole checkpoints strictly in order, continuously draining
+// newly completed holes arriving mid-flight, requiring validated acknowledgements, and guarding
+// local writes against stale ticket overwrites.
+export function syncRankedCheckpoints(course, game, { request = api, storage, isCurrent = () => true } = {}) {
+  if (!game || !course || game.id === 'daily' || !game.ticket) {
+    return Promise.resolve({ ackedHoles: 0, lastBoard: null })
+  }
   if (game._syncing) return game._syncing
   const ticket = game.ticket
+  const courseId = game.id
+  let wrapped
   const task = (async () => {
-    const completed = extractCompletedHoles(course, game.winds, game.shots)
-    let acked = Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0
     let lastBoard = null
-    while (acked < completed.length) {
-      if (game.ticket !== ticket) break
+    while (true) {
+      if (game.ticket !== ticket || !isCurrent()) break
+      const completed = extractCompletedHoles(course, game.winds, game.shots)
+      const acked = Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0
+      if (acked >= completed.length) break
       const index = acked
-      const data = await api(game.id + '/hole', {
+      const data = await request(courseId + '/hole', {
         ticket,
         index,
         shots: completed[index],
       })
-      if (game.ticket !== ticket) break
+      if (game.ticket !== ticket || !isCurrent()) break
+      if (!isValidHoleCheckpoint(data, index, course.holes.length)) {
+        throw malformedError('Unexpected checkpoint response. Your local progress is kept — please retry.')
+      }
       lastBoard = data
-      const serverAcked = data?.checkpoint?.completedHoles
-      acked = Number.isInteger(serverAcked) ? Math.max(acked + 1, serverAcked) : acked + 1
-      game.ackedHoles = acked
-      saveRanked(game)
+      const nextAcked = Math.max(acked + 1, data.checkpoint.completedHoles)
+      game.ackedHoles = nextAcked
+      saveRanked(game, { storage, expectedTicket: ticket })
     }
-    return { ackedHoles: acked, lastBoard }
+    return { ackedHoles: Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0, lastBoard }
   })()
-  game._syncing = task.finally(() => {
-    if (game._syncing === task) game._syncing = null
+  wrapped = task.finally(() => {
+    if (game._syncing === wrapped) game._syncing = null
   })
-  return game._syncing
+  game._syncing = wrapped
+  return wrapped
+}
+
+// Pure testable finish helper (B4, B5, H8): coordinates pending checkpoints, validates finish
+// schema, and clears only the exact matching ticket on validated terminal response.
+export async function submitRankedFinish(
+  course,
+  game,
+  score,
+  { request = api, storage, isCurrent = () => true } = {},
+) {
+  const ticket = game.ticket
+  const courseId = game.id
+  if (game._syncing) {
+    await game._syncing.catch(() => {})
+  }
+  const result = await request(courseId + '/finish', {
+    ticket,
+    shots: game.shots,
+    score,
+  })
+  if (!isValidFinishResult(result)) {
+    throw malformedError('Unexpected finish response. Your local progress is kept — tap Retry to confirm.')
+  }
+  if (isCurrent()) clearRanked(courseId, { ticket, storage })
+  return result
+}
+
+// Pure testable resume helper (B2, B5, H8): captures pre-request local save identity, validates
+// response schema, preserves local saves on malformed/transient errors, and never attributes an
+// unrelated player's name to a server ticket.
+export async function executeRankedResume(
+  courseId,
+  {
+    request = api,
+    storage,
+    expectedPlayer = null,
+    isCurrent = () => true,
+  } = {},
+) {
+  const route = official.get(courseId)
+  if (!route || courseId === 'daily') return null
+  const preLocal = savedRanked(courseId, { storage, player: expectedPlayer })
+  const preTicket = preLocal?.ticket || null
+  let game
+  try {
+    game = await request(courseId + '/start', { resume: true })
+  } catch (err) {
+    if (err instanceof ApiError && err.kind === 'expired' && preTicket) {
+      clearRanked(courseId, { ticket: preTicket, storage })
+    }
+    throw err
+  }
+  if (!isCurrent()) return null
+  if (!isValidStartGame(route, game)) {
+    throw malformedError()
+  }
+  const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
+  const restored = reconcileRankedResume(route, game, matchingLocal)
+  if (!restored) {
+    throw malformedError('Unable to replay server round data. Your local progress is kept — please retry.')
+  }
+  return {
+    course: route,
+    game: {
+      ...restored.game,
+      player: matchingLocal?.player || expectedPlayer || null,
+      round: restored.round,
+    },
+    source: restored.source,
+  }
 }
 
 function render(board, course, intro) {
@@ -312,30 +456,36 @@ export function rankings(menu, start, practice) {
     busy(false)
     try {
       const hasToken = Boolean(readPlayerToken())
+      const capturedCourseId = id
+      // B5: Capture pre-request local save ticket BEFORE awaiting leaderboard response.
+      const preLocalSave = capturedCourseId !== 'daily' ? savedRanked(capturedCourseId) : null
       let data
       if (intro && !hasToken) {
         data = { rows: [] }
       } else if (selected === '') {
-        data = await api(id)
+        data = await api(capturedCourseId)
       } else {
         // Keep active-round check consistent across course and individual-hole views (B3).
         const [holeData, courseData] = await Promise.all([
-          api(id + '/hole?index=' + selected),
-          hasToken ? api(id).catch(() => null) : Promise.resolve(null),
+          api(capturedCourseId + '/hole?index=' + selected),
+          hasToken ? api(capturedCourseId).catch(() => null) : Promise.resolve(null),
         ])
         data = { ...holeData, activeRound: courseData?.activeRound }
       }
-      if (version !== revision) return
+      if (version !== revision || id !== capturedCourseId) return
+      if (!Array.isArray(data.rows)) throw malformedError('Leaderboard response was invalid.')
       date = data.date
       playerName = data.name || null
       needsNickname = !data.name
-      if (id !== 'daily' && data.name) {
+      if (capturedCourseId !== 'daily' && data.name) {
         if (data.activeRound) {
-          resumableInfo = buildResumableInfo(id, data.activeRound, data.name)
+          resumableInfo = buildResumableInfo(capturedCourseId, data.activeRound, data.name)
         } else if (selected === '') {
-          // Confirmed server has no active round for this course; prune any stale local save.
-          const stale = savedRanked(id, { player: data.name })
-          if (stale) clearRanked(id, { ticket: stale.ticket })
+          // Confirmed server has no active round for this course; prune ONLY the exact
+          // pre-request save for this player (never a newer ticket saved while in flight).
+          if (preLocalSave && (!preLocalSave.player || preLocalSave.player === data.name)) {
+            clearRanked(capturedCourseId, { ticket: preLocalSave.ticket })
+          }
           resumableInfo = null
         }
       } else {
@@ -414,12 +564,20 @@ export function rankings(menu, start, practice) {
     e.preventDefault()
     if (code.readOnly) return
     const version = revision
+    const capturedCourseId = id
+    const capturedIntro = intro
     busy(true)
     try {
       const data = await api('recover', { code: code.value })
-      writePlayerToken(data.token)
-      clearRanked()
-      if (version === revision) await open(id, intro)
+      if (!isValidAuthResponse(data)) throw malformedError('Recovery response was invalid.')
+      // H11 & B5: Keep usable in-memory credential if storage write fails, never blanket-clear saves.
+      const persisted = writePlayerToken(data.token)
+      if (version !== revision) return
+      await open(capturedCourseId, capturedIntro)
+      if (!persisted && version === revision) {
+        status.textContent =
+          'Signed in for this tab, but browser storage is blocked. Use Get recovery code before closing this tab.'
+      }
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
@@ -450,102 +608,104 @@ export function rankings(menu, start, practice) {
   async function play(version, { resume = false, discardTicket = null } = {}) {
     busy(true)
     status.textContent = resume ? 'Resuming ranked round…' : 'Preparing the first tee…'
+    const capturedCourseId = id
+    const capturedPlayer = playerName
+    const preLocal =
+      resume && capturedCourseId !== 'daily'
+        ? savedRanked(capturedCourseId, { player: capturedPlayer })
+        : null
+    const preTicket = preLocal?.ticket || null
+    let persistWarning = ''
     try {
       if (needsNickname) {
         const name = $('handle').value.trim()
         const player = await api('players', { name })
-        writePlayerToken(player.token)
+        if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
+        // H11: Retain usable in-memory token even if storage fails; warn player clearly.
+        const persisted = writePlayerToken(player.token)
+        if (!persisted) {
+          persistWarning =
+            'Browser storage is blocked; save a recovery code on the leaderboard before closing this tab.'
+        }
+        if (version !== revision || id !== capturedCourseId) return
         playerName = player.name
-        if (version !== revision) return
         needsNickname = false
-        render({ ...player, date, rows: [] }, official.get(id), intro)
+        render({ ...player, date, rows: [] }, official.get(capturedCourseId), intro)
       }
+      const route = official.get(capturedCourseId)
       const payload =
-        id === 'daily'
+        capturedCourseId === 'daily'
           ? { date }
           : resume
             ? { resume: true }
             : discardTicket
               ? { discardTicket }
               : {}
-      const game = await api(id + '/start', payload)
-      if (version !== revision || !dialog.open) return
-      if (id === 'daily') {
+      const game = await api(capturedCourseId + '/start', payload)
+      if (version !== revision || id !== capturedCourseId || !dialog.open) return
+      if (!isValidStartGame(route, game)) throw malformedError()
+      if (capturedCourseId === 'daily') {
         dialog.close()
         start({ ...game, shots: [] })
         return
       }
       if (resume) {
-        const course = official.get(id)
-        const local = savedRanked(id, { player: playerName })
-        const restored = reconcileRankedResume(course, game, local)
+        const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
+        const restored = reconcileRankedResume(route, game, matchingLocal)
         if (!restored) {
-          if (local) clearRanked(id, { ticket: local.ticket })
-          applyResumableUI(null, 'Could not restore round progress. Start a new ranked round.')
-          return
+          throw malformedError('Could not replay server round data. Your local progress is kept — try Resume again.')
         }
         dialog.close()
-        const resumedGame = { ...restored.game, player: playerName, round: restored.round }
+        const resumedGame = {
+          ...restored.game,
+          player: matchingLocal?.player || playerName,
+          round: restored.round,
+        }
         start(resumedGame)
-        if (resumedGame.shots.length) syncRankedCheckpoints(course, resumedGame).catch(() => {})
+        if (resumedGame.shots.length) syncRankedCheckpoints(route, resumedGame).catch(() => {})
         return
       }
-      if (discardTicket) clearRanked(id, { ticket: discardTicket })
+      if (discardTicket) clearRanked(capturedCourseId, { ticket: discardTicket })
       dialog.close()
-      start({ ...game, player: playerName, shots: [], holeStart: 0, ackedHoles: 0 })
+      start({
+        ...game,
+        player: playerName,
+        shots: [],
+        holeStart: 0,
+        ackedHoles: 0,
+        ...(persistWarning ? { storageWarning: persistWarning } : {}),
+      })
     } catch (err) {
-      if (version !== revision) return
+      if (version !== revision || id !== capturedCourseId) return
       if (err instanceof ApiError && err.code === 'active_round' && err.data?.activeRound) {
+        const info = buildResumableInfo(capturedCourseId, err.data.activeRound, playerName)
         applyResumableUI(
-          buildResumableInfo(id, err.data.activeRound, playerName),
+          info,
           'An active ranked round is already in progress (' +
-            buildResumableInfo(id, err.data.activeRound, playerName).label +
+            info.label +
             '). Resume it or confirm Start new round.',
         )
         return
       }
       if (resume && err instanceof ApiError && err.kind === 'expired') {
-        const local = savedRanked(id, { player: playerName })
-        if (local) clearRanked(id, { ticket: local.ticket })
+        if (preTicket) clearRanked(capturedCourseId, { ticket: preTicket })
         applyResumableUI(null, err.message)
         return
       }
-      status.textContent = err.message
+      status.textContent = persistWarning ? err.message + ' ' + persistWarning : err.message
     } finally {
       if (version === revision) busy(false)
     }
   }
 
   open.resume = async (courseId, isCurrent = () => true) => {
-    const route = official.get(courseId)
-    if (!route || courseId === 'daily') return false
-    const local = savedRanked(courseId)
-    let game
-    try {
-      game = await api(courseId + '/start', { resume: true })
-    } catch (err) {
-      // B2: Only clear local ranked save on confirmed terminal expiration, NEVER on transient network/5xx errors.
-      if (err instanceof ApiError && err.kind === 'expired' && local) {
-        clearRanked(courseId, { ticket: local.ticket })
-      }
-      throw err
-    }
-    if (!isCurrent()) return false
-    const restored = reconcileRankedResume(route, game, local)
-    if (!restored) {
-      if (local) clearRanked(courseId, { ticket: local.ticket })
-      throw new ApiError('This ranked round can no longer be resumed. Start a new round from Leaderboard.', {
-        kind: 'expired',
-        code: 'expired',
-      })
-    }
-    const resumedGame = {
-      ...restored.game,
-      player: local?.player || playerName,
-      round: restored.round,
-    }
-    start(resumedGame)
-    if (resumedGame.shots.length) syncRankedCheckpoints(route, resumedGame).catch(() => {})
+    const result = await executeRankedResume(courseId, {
+      expectedPlayer: playerName,
+      isCurrent,
+    })
+    if (!result || !isCurrent()) return false
+    start(result.game)
+    if (result.game.shots.length) syncRankedCheckpoints(result.course, result.game).catch(() => {})
     return true
   }
 
@@ -559,15 +719,11 @@ export function postScore(wrap, game, round) {
   const score = round.players[0].scores.reduce((a, b) => a + b, 0)
   const ticket = game.ticket
   const courseId = game.id
+  const course = official.get(courseId)
   async function submit() {
     note.textContent = 'Checking your score…'
     try {
-      const result = await api(courseId + '/finish', {
-        ticket,
-        shots: game.shots,
-        score,
-      })
-      clearRanked(courseId, { ticket })
+      const result = await submitRankedFinish(course, game, score)
       note.textContent =
         (result.improved ? 'Personal best!  ' : '') +
         result.name +

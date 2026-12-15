@@ -253,24 +253,44 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
   return valid[0] || null
 }
 
-export function saveRanked(ranked, { storage, now = Date.now() } = {}) {
+export function saveRanked(ranked, { storage, now = Date.now(), expectedTicket = null } = {}) {
   if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
   if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
   if (!Array.isArray(ranked.shots) || !ranked.shots.length) return false
   const map = readRankedMap(storage)
+  const existing = map[ranked.id]
+  // B5: Async callers pass expectedTicket so a stale response can never overwrite a replacement round.
+  if (expectedTicket && existing && existing.ticket !== expectedTicket) return false
+  let shots = ranked.shots.map(cleanShot)
+  let ackedHoles = Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0
+  // B5: Enforce monotonicity for same-ticket saves so older state never regresses newer progress.
+  if (existing && existing.ticket === ranked.ticket) {
+    if (Array.isArray(existing.shots) && existing.shots.length > shots.length) {
+      shots = existing.shots
+    }
+    if (Number.isInteger(existing.ackedHoles) && existing.ackedHoles > ackedHoles) {
+      ackedHoles = existing.ackedHoles
+    }
+  }
+  const player =
+    typeof ranked.player === 'string' && ranked.player
+      ? ranked.player
+      : existing?.ticket === ranked.ticket && typeof existing.player === 'string'
+        ? existing.player
+        : undefined
   map[ranked.id] = {
     id: ranked.id,
     ticket: ranked.ticket,
-    ...(typeof ranked.player === 'string' && ranked.player ? { player: ranked.player } : {}),
+    ...(player ? { player } : {}),
     winds: ranked.winds,
-    shots: ranked.shots.map(cleanShot),
-    ackedHoles: Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0,
+    shots,
+    ackedHoles,
     savedAt: now,
   }
   return writeRankedMap(map, storage)
 }
 
-export function clearRanked(courseId = null, { ticket = null, storage } = {}) {
+export function clearRanked(courseId = null, { ticket = null, storage, all = false } = {}) {
   const map = readRankedMap(storage)
   if (courseId) {
     if (!(courseId in map)) return true
@@ -278,5 +298,6 @@ export function clearRanked(courseId = null, { ticket = null, storage } = {}) {
     delete map[courseId]
     return writeRankedMap(map, storage)
   }
+  if (!all) return false
   return writeRankedMap({}, storage)
 }

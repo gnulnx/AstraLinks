@@ -110,16 +110,28 @@ export function splitAndReplayRanked(course, winds, shots) {
     return null
   const round = newRound(course)
   const holeShots = []
+  const holeResults = []
   let current = []
+  let highlight
   for (const raw of shots) {
     if (!raw || !Number.isFinite(raw.timing)) return null
-    round.wind = winds[round.hole]
+    const holeIdx = round.hole
+    round.wind = winds[holeIdx]
     const clean = sanitizeShot(raw)
-    if (!takeShot(course, round, clean)) return null
+    const shot = takeShot(course, round, clean)
+    if (!shot) return null
+    highlight = betterHighlight(highlight, shot)
     current.push(clean)
     if (round.stage === 'card') {
       holeShots.push(current)
+      holeResults.push({
+        index: holeIdx,
+        score: round.players[0].scores[holeIdx],
+        wind: winds[holeIdx],
+        highlight,
+      })
       current = []
+      highlight = undefined
       nextHole(course, round)
     }
   }
@@ -127,6 +139,7 @@ export function splitAndReplayRanked(course, winds, shots) {
   return {
     score: round.players[0].scores.reduce((a, b) => a + b, 0),
     holeShots,
+    holeResults,
   }
 }
 
@@ -207,20 +220,36 @@ export function evaluateFinishSubmission(game, course, shots, expectedScore) {
     }
   }
   if (game.done || game.result) {
-    if (
-      game.finalScore !== undefined &&
-      game.finalScore !== replayed.score
-    ) {
+    // B1: Legacy finished rows lacking complete verified holeShots history cannot prove
+    // shot equality; reject retries explicitly instead of accepting conflicting histories.
+    const hasCompleteHistory =
+      Array.isArray(game.holeShots) &&
+      game.holeShots.length === course.holes.length &&
+      game.holeShots.every((hs, h) => Array.isArray(hs) && shotsEqual(replayed.holeShots[h], hs))
+    const scoreMatches = game.finalScore === undefined || game.finalScore === replayed.score
+    if (!hasCompleteHistory || !scoreMatches) {
       return {
         ok: false,
         status: 409,
-        code: 'conflict',
-        error: 'Round already finished with different shots.',
+        code: 'finished',
+        error: 'Round already finished.',
       }
     }
-    return { ok: true, idempotent: true, score: replayed.score, holeShots: replayed.holeShots }
+    return {
+      ok: true,
+      idempotent: true,
+      score: replayed.score,
+      holeShots: replayed.holeShots,
+      holeResults: replayed.holeResults,
+    }
   }
-  return { ok: true, idempotent: false, score: replayed.score, holeShots: replayed.holeShots }
+  return {
+    ok: true,
+    idempotent: false,
+    score: replayed.score,
+    holeShots: replayed.holeShots,
+    holeResults: replayed.holeResults,
+  }
 }
 
 export function checkpointHole(game, index, cleanShots) {
