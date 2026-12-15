@@ -1080,3 +1080,21 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   clearPendingRecovery()
   resetTokenMemory()
 })
+
+test('Resume recovers a committed replacement after a dropped response without mixing shots or players', async () => {
+  const storage = memoryStorage()
+  const winds = Array.from({ length: 9 }, () => ({ heading: 0, mph: 5 }))
+  const old = { id: 'back', ticket: 'old', player: 'Alex', winds, shots: [bump] }
+  assert.ok(saveRanked(old, { storage }))
+  assert.ok(saveRanked({ ...old, player: 'Sam', ticket: 'other' }, { storage }))
+  const server = { id: 'back', name: 'Alex', winds, ticket: 'new' }
+  const resume = (request) => executeRankedResume('back', { storage, expectedPlayer: 'Alex', request })
+  assert.equal(await resume(async () => ({ ...server, name: undefined })), null)
+  assert.equal(savedRanked('back', { storage, player: 'Alex' }).ticket, 'old')
+  const { game } = await resume(async () => server)
+  assert.deepEqual(game.shots, [])
+  assert.ok(saveRanked({ ...game, shots: [altBump] }, { storage }))
+  assert.equal(saveRanked(old, { storage }), false)
+  assert.equal(savedRanked('back', { storage, player: 'Alex' }).ticket, 'new')
+  assert.equal(savedRanked('back', { storage, player: 'Sam' }).ticket, 'other')
+})

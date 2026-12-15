@@ -1,7 +1,11 @@
+import { nominalCarry } from './round.js'
+
 export const CENTER = 0.2
 const BACKSWING_MS = 1350
 export const STRIKE_MS = 530
 const FOLLOW_THROUGH_MS = 210
+export const CHIP_CARRY = 22
+export const CHASE_CARRY = 32
 
 // The putter meter measures backswing, not a percentage of the 24-yard club.
 // Keep short strokes proportional and leave room above the target for pace.
@@ -38,11 +42,13 @@ export function swingTiming(swing, now) {
   return { error, position, expired: elapsed > STRIKE_MS + FOLLOW_THROUGH_MS }
 }
 
-// A short, slow-motion launch gives the finish room in the frame before
-// the chase. Retain initial velocity at contact and the shared LAN end time.
+// Play soft strikes at 1x and blend into the launch hold for longer shots.
+// Both clocks use the same endpoint and leave the cup reaction on schedule.
 export function playbackFraction(shot, elapsed) {
   const t = Math.max(0, Math.min(1, elapsed / shot.duration))
-  if (!shot.air) return t
+  if (!shot.air || shot.putt) return t
+  const nominal = shot.water ? Infinity : nominalCarry(shot)
+  if (nominal <= CHIP_CARRY) return t
   // The added celebration must not change the pace or time of cup contact.
   if (shot.reaction) {
     const roll = shot.reaction.roll
@@ -60,5 +66,8 @@ export function playbackFraction(shot, elapsed) {
   const initial = (shot.air.chase ? 0.42 : 1) * carry
   const kick = Math.min(0.1, (2.5 * (shot.power ?? 1) ** 0.7) / initial) * shot.air.fraction
   const speed = 0.053 + 0.043 * (shot.power ?? 1)
-  return progress + (1 - progress) * kick * (1 - Math.exp((-t * shot.duration) / (speed * 1000)))
+  const chase = progress + (1 - progress) * kick * (1 - Math.exp((-t * shot.duration) / (speed * 1000)))
+  if (nominal >= CHASE_CARRY) return chase
+  const blend = (nominal - CHIP_CARRY) / (CHASE_CARRY - CHIP_CARRY)
+  return t + (chase - t) * (blend * blend * (3 - 2 * blend))
 }

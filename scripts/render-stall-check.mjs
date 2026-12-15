@@ -15,25 +15,17 @@ const browser = await chromium.launch({
 })
 
 async function waitForPowerReady(page) {
-  // Wait for two painted rAF ticks while in power phase (matching a real player watching the
-  // power meter move on screen) so any pre-swing SwiftShader frame has drained and swing-guard
-  // is actively protecting the meter before Click 2 starts the 530ms downswing.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const meterEl = document.getElementById('swingMeter')
-        let ticks = 0
-        const deadline = performance.now() + 3000
-        function step(t) {
-          if (meterEl.dataset.phase === 'power') {
-            ticks++
-            if (ticks >= 2) return resolve()
-          }
-          if (t >= deadline) return resolve()
-          requestAnimationFrame(step)
-        }
-        requestAnimationFrame(step)
-      }),
+  // A delayed swap can arrive after two quick callbacks. Check that the
+  // guard has actually taken over and the meter is updating before striking.
+  await page.waitForFunction(
+    () => {
+      const meter = document.getElementById('swingMeter')
+      if (meter.dataset.phase !== 'power') throw Error('Power expired before the swing guard settled')
+      const recent = window.__astralinksPerf.snapshot().frames.slice(-6)
+      return recent.length === 6 && recent.every((f) => f.reason === 'swing-guard' && f.rafDt <= 50)
+    },
+    null,
+    { polling: 'raf', timeout: 3000 },
   )
 }
 
@@ -43,14 +35,13 @@ async function waitForSettledRaf(page) {
   await page.evaluate(
     () =>
       new Promise((resolve) => {
-        let prev = performance.now()
-        let fast = 0
-        const deadline = prev + 4000
+        // Fast callbacks alone can coincide with a new, very expensive
+        // WebGL submission. Start the input in a real recovery/idle slot.
+        const deadline = performance.now() + 10000
         function step(t) {
-          if (t - prev < 120) fast++
-          else fast = 0
-          prev = t
-          if (fast >= 2 || t >= deadline) return resolve()
+          const frame = window.__astralinksPerf.snapshot().frames.at(-1)
+          if (frame?.skipped && frame.rafDt < 120 && performance.now() - t < 80) return resolve()
+          if (performance.now() >= deadline) return resolve()
           requestAnimationFrame(step)
         }
         requestAnimationFrame(step)
@@ -109,7 +100,6 @@ async function measureHole(context, layout, maxTris) {
     assert.equal(teeSnap.hole?.layout, layout)
 
     // 3. Real pointer hold/release + visible painted rAF meter geometry during downswing (M8)
-    await waitForSettledRaf(page)
     const swingBox = await page.locator('#swing').boundingBox()
     assert.ok(swingBox, 'Swing button must be visible')
     const sx = swingBox.x + swingBox.width / 2
@@ -117,6 +107,7 @@ async function measureHole(context, layout, maxTris) {
 
     // Hold pointerdown for 250ms then release: holding & releasing MUST NOT set power or strike.
     await page.mouse.move(sx, sy)
+    await waitForSettledRaf(page)
     await page.mouse.down()
     await page.waitForTimeout(250)
     const phaseWhileHeld = await page.locator('#swingMeter').getAttribute('data-phase')
@@ -125,21 +116,32 @@ async function measureHole(context, layout, maxTris) {
     const phaseAfterRelease = await page.locator('#swingMeter').getAttribute('data-phase')
     assert.equal(phaseWhileHeld, 'power', 'Holding pointer must stay in power phase')
     assert.equal(phaseAfterRelease, 'power', 'Releasing pointer must never trigger power/strike')
+
+    // Measure a fresh swing. The hold and the cross-process UI reads above
+    // can consume the rest of the backswing on a busy software renderer.
+    await page.keyboard.press('Escape')
+    await waitForSettledRaf(page)
+    await page.mouse.click(sx, sy)
     await waitForPowerReady(page)
 
     // Start painted-frame rAF observer measuring actual layout geometry of #swingNeedle
-    const paintPromise = page.evaluate(() => {
-      return new Promise((resolve) => {
-        const meterEl = document.getElementById('swingMeter')
+    await page.evaluate(() => {
+      const meterEl = document.getElementById('swingMeter')
+      if (meterEl.dataset.phase !== 'power') throw Error('Power expired before the strike probe')
+      window.meterPaint = new Promise((resolve) => {
         const track = meterEl.querySelector('.meter-track')
         const needle = document.getElementById('swingNeedle')
         const samples = []
+        // Anchor the ±29 ms window to the input, just like swingTiming.
+        // The first rAF may be late and is not the start of the downswing.
         let strikeStart = null
+        document.getElementById('swing').addEventListener('pointerdown', () => {
+          strikeStart = performance.now()
+        }, { capture: true, once: true })
         const deadline = performance.now() + 1400
         function tick(t) {
           const phase = meterEl.dataset.phase
-          if (phase === 'strike') {
-            if (strikeStart === null) strikeStart = t
+          if (phase === 'strike' && strikeStart !== null) {
             const tr = track.getBoundingClientRect()
             const nr = needle.getBoundingClientRect()
             const pct = tr.width > 0 ? ((nr.left + nr.width / 2 - tr.left) / tr.width) * 100 : -1
@@ -179,8 +181,9 @@ async function measureHole(context, layout, maxTris) {
     // Tap to set power and enter strike phase (unblocked rAF sweep measurement)
     await page.mouse.down()
     await page.mouse.up()
-    const meter = await paintPromise
+    const meter = await page.evaluate(() => window.meterPaint)
 
+    console.log(layout, 'downswing', meter)
     const postSwingSnap = await page.evaluate(() => window.__astralinksPerf.snapshot())
     const swingGuardSkipped = postSwingSnap.frames.filter(
       (f) => f.skipped && f.reason === 'swing-guard',
@@ -199,8 +202,10 @@ async function measureHole(context, layout, maxTris) {
 
     // H13: Prove actual browser compositor frame presentation under SwiftShader by taking two real
     // #swingMeter PNG screenshots during a live stressed downswing sweep and asserting pixels change.
+    // A locator click waits for two more stable frames and can miss the
+    // idle slot entirely. Use the same physical pointer as the hold test.
     await waitForSettledRaf(page)
-    await page.click('#swing')
+    await page.mouse.click(sx, sy)
     await waitForPowerReady(page)
     assert.equal(
       await page.locator('#swingMeter').getAttribute('data-phase'),
@@ -208,7 +213,7 @@ async function measureHole(context, layout, maxTris) {
       `${layout}: expected power phase before compositor screenshot strike`,
     )
     await page.waitForTimeout(200)
-    await page.click('#swing')
+    await page.mouse.click(sx, sy)
     await page.waitForFunction(
       () => document.getElementById('swingMeter').dataset.phase === 'strike',
       null,

@@ -107,6 +107,36 @@ try {
     await page.locator('#modalActions button').last().click()
     starts.length = 0
   }
+  // Lose a successful replacement response. The server has a new round,
+  // but this browser still owns the old zero-stroke Back 9 save.
+  const openBack = async () => {
+    await page.click('#rankings')
+    await page.click('#boardCourses button[value=back]')
+    await page.getByRole('button', { name: 'Resume ranked round' }).waitFor()
+  }
+  const localTicket = () => page.evaluate(() =>
+    JSON.parse(localStorage.getItem('astralinks.ranked.v1'))['Captain_9::back'].ticket)
+  const original = await localTicket()
+  await openBack()
+  let replacement
+  await page.route('**/api/rankings/back/start', async (route) => {
+    const response = await route.fetch()
+    replacement = (await response.json()).ticket
+    await route.abort('connectionreset')
+  }, { times: 1 })
+  await page.click('#rankDiscard')
+  await page.click('#rankDiscard')
+  await page.locator('#boardStatus').filter({ hasText: 'Network error' }).waitFor()
+  assert.ok(replacement && replacement !== original)
+  assert.equal(await localTicket(), original)
+  await page.reload()
+  await openBack()
+  await page.click('#rankStart')
+  await page.getByText('RANKED ROUND', { exact: true }).waitFor()
+  assert.equal(await localTicket(), replacement)
+  await page.click('#exitGame')
+  await page.locator('#modalActions button').last().click()
+  console.log('PASS Back 9 recovery after a dropped replacement response')
   await page.click('#solo')
   await page.waitForSelector('#game')
   assert.equal(await page.textContent('#ownership'), 'SOLO ROUND')

@@ -3,6 +3,7 @@ import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
 import { headlandPass,courseCamera,highlightCamera } from './camera.js'
+import { ballCenter, chipFocus, greensideCamera } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
@@ -86,7 +87,7 @@ function lighthouse(group,x,y,z) {
   }
 }
 
-export function createScene(canvas) {
+export function createScene(canvas, readHud) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'})
   let quality = { name: 'high', maxPixelRatio: 1.7, shadows: true, shadowMapSize: 2048 }
   let pendingQuality = null
@@ -157,6 +158,7 @@ export function createScene(canvas) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
+  let chipCamera, chipView
   let featureHole = false
   let shadowDirty = true
   let lastShadowUpdateAt = -Infinity
@@ -239,6 +241,8 @@ export function createScene(canvas) {
     shadowDirty=true
     const terrain = createTerrain(hole)
     height = terrain.height
+    chipCamera = greensideCamera(hole, height, readHud)
+    chipView = null
     tee = hole.tee
     sheltered=hole.layout==="kettle"
     pass=terrain.plan && headlandPass(terrain)
@@ -511,7 +515,7 @@ export function createScene(canvas) {
     desired.set(x, foreground + 48 - 29 * descent, z)
     look.y = height(look.x, look.z) + 0.6
   }
-  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, lowView=false, club=2, swingState, elapsed=-1 }) {
+  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, lowView=false, club=2, swingState, spin, awaitingShot=false, elapsed=-1 }) {
     if(!world || !ball)return
     flushQualityAndDpr()
     const width=canvas.clientWidth || 800,heightPx=canvas.clientHeight || 500
@@ -521,7 +525,7 @@ export function createScene(canvas) {
     previousTime=time
     const dx=Math.sin(aim), dz=-Math.cos(aim), h=height(ball.x,ball.z)
     const flight=mode==='flight', y=Math.max(0,(ball.y ?? h)-h)+(ball.hop||0)
-    ballMesh.position.set(ball.x,h+y+.089,ball.z)
+    ballCenter(ballMesh.position,ball,h,shot?.air,elapsed)
     ballMesh.scale.setScalar(1)
     ballShadow.position.set(ball.x+.035,h+.048,ball.z+.02)
     ballShadow.visible=y<8
@@ -530,13 +534,16 @@ export function createScene(canvas) {
     const right=Math.cos(bearing), forward=Math.sin(bearing)
     const playingClub=shot?.club ?? club
     const putt=playingClub===5
-    if (shot?.air) ballMesh.position.y-=.09*(1-T.MathUtils.smoothstep(elapsed,0,200))
-    golfer.body.visible=!flight || putt || (shot?.reaction?.kind && elapsed>=shot.reaction.at) || Math.hypot(origin.x-ball.x,origin.z-ball.z)<18
+    // Hold the downswing view while a daily or multiplayer strike is in transit.
+    if (!awaitingShot || flight || mode!=='aim') {
+      chipView = replay ? null : chipCamera(camera.aspect,shot,ball,aim,playingClub,wind,swingState,spin)
+    }
+    golfer.body.visible=!flight || putt || Boolean(chipView) || (shot?.reaction?.kind && elapsed>=shot.reaction.at) || Math.hypot(origin.x-ball.x,origin.z-ball.z)<18
     golferShadow.visible=golfer.body.visible
     if(golfer.body.visible){
       golfer.body.position.set(origin.x,ground,origin.z);golfer.body.rotation.y=-bearing
       golfer.update(time,dt,playingClub,swingState,shot,elapsed,(x,z)=>
-        clamp(height(origin.x+right*x-forward*z,origin.z+forward*x+right*z)-ground,-.65,.65))
+        clamp(height(origin.x+right*x-forward*z,origin.z+forward*x+right*z)-ground,-.65,.65),replay)
       golferShadow.position.set(origin.x-right*.9,ground+.045,origin.z-forward*.9)
       golferShadow.rotation.z=bearing-.25
     }
@@ -574,7 +581,7 @@ export function createScene(canvas) {
       }
       else if(!shot.reaction || shot.reaction.sunk)view*=1-smooth(traveled,3,16)
     }
-    if(view>.001 && mode!=='flyover'){
+    if(!chipView && view>.001 && mode!=='flyover'){
       const portrait=1-smooth(camera.aspect,.5,1.35)
       const angle=(putt?.4:.55)*(1-portrait*.68)
       const back=(putt?4.9:5.55)+portrait*1.8
@@ -593,6 +600,11 @@ export function createScene(canvas) {
       ? highlightCamera(desired,look,camera.aspect,height,ballMesh.position,shot,elapsed,replay)
       : undefined
     if (highlight !== undefined) fov = highlight
+    else if (chipView) {
+      desired.copy(chipView.eye)
+      chipFocus(look,chipView,ballMesh.position,elapsed)
+      fov = chipView.fov
+    }
     else if (lowView && putt) {
       // Sight down the ball-to-cup axis with a level horizon. Keep the eye
       // still when adjusting aim, so the ground is a stable reference.
@@ -619,7 +631,7 @@ export function createScene(canvas) {
       }
     }
     // Leave room for the swing bar on short landscape screens.
-    if (mode === 'aim' && width > heightPx)
+    if (!chipView && mode === 'aim' && width > heightPx)
       look.y -= .42 * (1 - smooth(heightPx, 360, 515))
     const sunset=mode==='sunset'
     const dissolve=sunset?smooth(flyover,0,1):0

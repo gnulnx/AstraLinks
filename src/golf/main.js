@@ -20,6 +20,7 @@ import { scorecard } from './scorecard.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
 import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './swing.js'
+import { hudBounds } from './greenside.js'
 import { createScene, HOLE_FLYOVER_MS } from './scene.js'
 import { isCoastal } from './cove.js'
 import { tideline, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
@@ -326,7 +327,12 @@ if (builderEnabled) {
 function playingSurface() {
   switchScreen('game')
   try {
-    scene ??= createScene($('world'))
+    scene ??= createScene($('world'), () =>
+      hudBounds($('world').getBoundingClientRect(), [
+        $('mapPanel').getBoundingClientRect(),
+        $('game').querySelector('.gameTop').getBoundingClientRect(),
+      ], $('game').querySelector('.controls').getBoundingClientRect()),
+    )
     scene.applyQuality(renderGuard.tier())
   } catch (e) {
     console.error(e)
@@ -789,6 +795,8 @@ function animate(now) {
       fraction,
       club,
       swingState,
+      spin,
+      awaitingShot: lock && !flight,
       elapsed,
     })
     if (diagnostics.enabled) renderWorkMs = performance.now() - renderStart
@@ -1050,6 +1058,7 @@ $('resumeRanked').onclick = async () => {
   try {
     const resumed = await openBoard.resume(saved.id, () => gen === launchGeneration)
     if (resumed) $('message').textContent = ''
+    else if (gen === launchGeneration) $('message').textContent = 'Round changed. Try Resume again.'
   } catch (err) {
     if (gen !== launchGeneration) return
     // B2: Preserve local save on transient/recoverable failures so the player can retry.

@@ -11,6 +11,16 @@ export const clubs = [
   { name: 'Wedge', yards: 85, loft: 0.42 },
   { name: 'Putter', yards: 24, loft: 0 },
 ]
+export const CARRY_SCALE = 0.91
+
+// Recover the level, windless carry from the strike already on the wire.
+// Missing data leaves older shots on the original playback and camera.
+export function nominalCarry(shot) {
+  const loft = clubs[shot?.club]?.loft
+  const peak = shot?.air?.peak
+  return loft > 0 && Number.isFinite(peak) && peak >= 0 ? (peak / loft) * CARRY_SCALE : Infinity
+}
+
 export function range(h, p, club) {
   const surface = lie(h, p)
   if (club.loft === 0) return puttRange(club.yards, surface)
@@ -47,14 +57,14 @@ export function setupShot(h, p, rise = 0) {
     club: Math.max(i, 0),
   }
 }
-export function newRound(course, count = 1) {
+export function newRound(course, count = 1, wind = newWind()) {
   return {
     hole: 0,
     active: 0,
     turn: 0,
     stage: 'play',
     last: '',
-    wind: newWind(),
+    wind,
     players: Array.from({ length: count }, () => ({
       ball: { ...course.holes[0].tee },
       strokes: 0,
@@ -82,7 +92,8 @@ export function sampleShot(s, f) {
   }
   const airFraction = s.air?.fraction ?? 0
   const roll = (t - airFraction) / ((s.water?.fall ?? 1) - airFraction)
-  const path = s.path
+  // A short roll can store just its stop. Interpolate from the landing in that case.
+  const path = s.path.length === 1 ? [s.air?.end ?? s.from, s.path[0]] : s.path
   // Show the first hop at full speed before the compressed ground roll.
   const hop = s.air?.hopSamples
   const split = hop ? 330 / s.air.rollMs : 0
@@ -287,7 +298,7 @@ export function takeShot(course, r, input) {
   const rollDirection = { x: (target.x - from.x) / travel, z: (target.z - from.z) / travel }
   const air = putt
     ? null
-    : traceCarry(h, terrain, from, interpolate(from, target, 0.91), length * clubs[club].loft, direction)
+    : traceCarry(h, terrain, from, interpolate(from, target, CARRY_SCALE), length * clubs[club].loft, direction)
   const landing = air?.end ?? from
   const result = air?.tree
     ? { to: landing, tree: true }

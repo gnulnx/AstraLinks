@@ -418,9 +418,9 @@ export function createGolfer(scene, contactShadow) {
   Object.values(c).forEach((mat) => mat.dispose())
   let idle = 1,
     lastPhase = 0
-  function update(time, dt, club, swing, shot, elapsed, ground) {
+  function update(time, dt, club, swing, shot, elapsed, ground, replay) {
     idle = MathUtils.damp(idle, swing || shot ? 0 : 1, 14, dt)
-    const target = strokePhase(time * 1000, swing, shot, elapsed, club)
+    const target = strokePhase(time * 1000, swing, shot, elapsed, club, replay)
     const phase = shot || swing ? target : MathUtils.damp(lastPhase, 0, 13, dt)
     lastPhase = shot ? 0 : phase
     const p = golfPose(club, phase, { time, idle: shot ? 0 : idle, elapsed, shot, ground })
