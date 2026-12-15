@@ -118,7 +118,7 @@ function courseCard(source) {
 }
 const catalog = [links, courseCard({ id: 'stock', course: coastalNine })]
 
-export function clubhouse(library, onSelect) {
+export function clubhouse(library, onSelect, onRanked) {
   const chooser = $('chooser')
   const mode = $('courseMode')
   const ranked = new Option('Play ranked', 'playRanked')
@@ -174,7 +174,8 @@ export function clubhouse(library, onSelect) {
     $('message').textContent = ''
     restore()
     // Only an explicit choice starts play. Loading or restoring a round also calls restore().
-    $(mode.value).click()
+    if (mode.value === ranked.value) onRanked(route.id)
+    else $(mode.value).click()
   }
   function routeButtons(group, routes, active, select) {
     group.replaceChildren(
@@ -276,9 +277,9 @@ export function clubhouse(library, onSelect) {
     if (practice) showHoles()
     else showCourse(step)
   }
-  function open(isPractice) {
+  function open(isPractice, initialMode = 'solo') {
     practice = isPractice
-    mode.value = 'solo'
+    mode.value = initialMode
     $('openLab').hidden = !practice
     mode.hidden = practice || mode.options.length === 1
     index = selectedIndex()
@@ -293,6 +294,7 @@ export function clubhouse(library, onSelect) {
   }
   $('routing').onclick = () => routeCard(selected.course)
   $('courses').onclick = () => open(false)
+  $('playRanked').onclick = () => open(false, ranked.value)
   $('practice').onclick = () => open(true)
   $('closeChoices').onclick = () => chooser.close()
   $('previous').onclick = $('prevCourse').onclick = () => cycle(-1)
