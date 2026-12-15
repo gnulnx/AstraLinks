@@ -89,15 +89,21 @@ function lighthouse(group,x,y,z) {
 export function createScene(canvas) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'})
   let quality = { name: 'high', maxPixelRatio: 1.7, shadows: true, shadowMapSize: 2048 }
+  let pendingQuality = null
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio))
   renderer.outputColorSpace=T.SRGBColorSpace
   renderer.toneMapping=T.ACESFilmicToneMapping
   renderer.toneMappingExposure=1.04
-  const gl = renderer.getContext()
-  const debugExt = gl?.getExtension?.('WEBGL_debug_renderer_info')
-  const glRenderer = debugExt
-    ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '')
-    : String(gl?.getParameter?.(gl.RENDERER) || '')
+  let glRenderer = null
+  function readRendererString() {
+    if (glRenderer !== null) return glRenderer
+    const gl = renderer.getContext()
+    const debugExt = gl?.getExtension?.('WEBGL_debug_renderer_info')
+    glRenderer = debugExt
+      ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '')
+      : String(gl?.getParameter?.(gl.RENDERER) || '')
+    return glRenderer
+  }
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.045,3200)
   scene.background=new T.Color('#b7d4da')
   scene.fog=new T.FogExp2('#b7d0cc',.0013)
@@ -154,7 +160,14 @@ export function createScene(canvas) {
   let featureHole = false
   let shadowDirty = true
   let lastShadowUpdateAt = -Infinity
+  let lastFlagShadowAt = -Infinity
   let lastShadowKey = ''
+  let wasSwinging = false
+  let swingSettleUntil = 0
+  const onContextRestored = () => {
+    shadowDirty = true
+  }
+  canvas.addEventListener('webglcontextrestored', onContextRestored)
   const desired=V(0,0,0), look=V(0,0,0), focus=V(0,0,0)
   const coursePoint = V(0, 0, 0), courseDirection = V(0, 0, 0)
   function markShadowDirty() {
@@ -183,14 +196,22 @@ export function createScene(canvas) {
       shadowDirty = true
     }
   }
+  // Defer WebGL drawing-buffer and shadow-map reconfiguration until the next
+  // permitted render() call so mid-swing tier shifts never clear a frozen canvas (M2).
   function applyQuality(next) {
     if (!next) return
-    const prevRatio = quality.maxPixelRatio
-    quality = { ...quality, ...next }
-    if (prevRatio !== quality.maxPixelRatio) {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio))
+    pendingQuality = { ...quality, ...next }
+  }
+  function flushQualityAndDpr() {
+    if (pendingQuality) {
+      quality = pendingQuality
+      pendingQuality = null
+      syncShadowConfig()
     }
-    syncShadowConfig()
+    const targetRatio = Math.min(window.devicePixelRatio || 1, quality.maxPixelRatio)
+    if (Math.abs(renderer.getPixelRatio() - targetRatio) > 0.001) {
+      renderer.setPixelRatio(targetRatio)
+    }
   }
   function clearWorld() {
     if(!world)return
@@ -489,6 +510,7 @@ export function createScene(canvas) {
   }
   function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, lowView=false, club=2, swingState, elapsed=-1 }) {
     if(!world || !ball)return
+    flushQualityAndDpr()
     const width=canvas.clientWidth || 800,heightPx=canvas.clientHeight || 500
     if(canvas.width!==Math.floor(width*renderer.getPixelRatio()) || canvas.height!==Math.floor(heightPx*renderer.getPixelRatio()))renderer.setSize(width,heightPx,false)
     if(camera.aspect!==width/heightPx){camera.aspect=width/heightPx;camera.updateProjectionMatrix()}
@@ -648,25 +670,39 @@ export function createScene(canvas) {
     }
     verts.needsUpdate=true;flag.geometry.computeVertexNormals()
     if(!cove)ocean.uniforms.t.value=time
+    const nowMs = time * 1000
+    const isSwinging = Boolean(swingState)
+    if (wasSwinging && !isSwinging) swingSettleUntil = nowMs + 450
+    wasSwinging = isSwinging
     if (renderer.shadowMap.enabled) {
+      const bearingStep = quality.name === 'high' ? 12 : 6
       const shadowKey = [
         golfer.body.visible ? 1 : 0,
         Math.round(origin.x * 4),
         Math.round(origin.z * 4),
+        Math.round(bearing * bearingStep),
         playingClub,
+        pinGroup ? Math.round(pinGroup.scale.x * 20) : 20,
       ].join(':')
-      const dynamicShadow = Boolean(swingState || (flight && golfer.body.visible))
+      const dynamicShadow = Boolean(
+        isSwinging ||
+        (flight && golfer.body.visible) ||
+        (golfer.body.visible && nowMs < swingSettleUntil),
+      )
       const shadowThrottleMs = quality.name === 'high' ? 48 : 250
-      const nowMs = time * 1000
+      const flagIntervalMs = quality.name === 'high' ? 500 : 1000
+      const flagNear = Boolean(cove && pinGroup && camera.position.distanceTo(pinGroup.position) <= 95)
       if (
         shadowDirty ||
         shadowKey !== lastShadowKey ||
-        (dynamicShadow && nowMs - lastShadowUpdateAt >= shadowThrottleMs)
+        (dynamicShadow && nowMs - lastShadowUpdateAt >= shadowThrottleMs) ||
+        (flagNear && nowMs - lastFlagShadowAt >= flagIntervalMs)
       ) {
         renderer.shadowMap.needsUpdate = true
         shadowDirty = false
         lastShadowKey = shadowKey
         lastShadowUpdateAt = nowMs
+        if (flagNear) lastFlagShadowAt = nowMs
       }
     }
     renderer.render(scene,camera)
@@ -674,7 +710,7 @@ export function createScene(canvas) {
   }
   function getRenderInfo() {
     return {
-      renderer: glRenderer,
+      renderer: readRendererString(),
       triangles: renderer.info.render.triangles,
       drawCalls: renderer.info.render.calls,
       pixelRatio: renderer.getPixelRatio(),
@@ -683,7 +719,8 @@ export function createScene(canvas) {
     }
   }
   return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,elevationAt:(p)=>height(p.x,p.z),dispose(){
-    disposed=true;sun.shadow.dispose();clearWorld();sky?.dispose();grass.dispose()
+    disposed=true;canvas.removeEventListener('webglcontextrestored', onContextRestored)
+    sun.shadow.dispose();clearWorld();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()
     scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});ballMap.dispose();renderer.dispose()
   }}

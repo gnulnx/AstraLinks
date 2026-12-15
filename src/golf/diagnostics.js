@@ -1,4 +1,5 @@
-// Opt-in performance diagnostics with bounded ring buffers and strict credential redaction.
+// Opt-in performance diagnostics with lazy allocation, strictly bounded buffers,
+// separate animation/render latency accounting, and credential redaction.
 // Disabled by default; enable via ?perf=1 (or ?diag=1) or the programmatic API.
 
 const DEFAULT_MAX_FRAMES = 120
@@ -6,7 +7,6 @@ const DEFAULT_MAX_STALLS = 32
 const DEFAULT_MAX_NETWORK = 40
 const DEFAULT_STALL_MS = 50
 
-const SAFE_QUERY_KEYS = new Set(['index', 'course', 'practice'])
 const SECRET_PATTERN =
   /(?:bearer\s+[a-z0-9._~+/=-]+|\b[0-9a-f]{24,}\b|(?:token|secret|code|ticket|auth|password|invite)=[^&\s]+)/gi
 
@@ -14,27 +14,40 @@ function round1(value) {
   return Number.isFinite(value) ? Math.round(value * 10) / 10 : null
 }
 
+export function redactText(value, maxLen = 160) {
+  if (typeof value !== 'string') return ''
+  return value.replace(SECRET_PATTERN, '[redacted]').slice(0, maxLen)
+}
+
+// Endpoint-specific query parameter validation: rejects hex tokens/codes even under
+// allowlisted parameter names, and strips unknown parameters, hosts, and hashes.
+function validQueryParam(pathname, key, value) {
+  if (!value || SECRET_PATTERN.test(value)) {
+    SECRET_PATTERN.lastIndex = 0
+    return false
+  }
+  SECRET_PATTERN.lastIndex = 0
+  if (key === 'index') return /^\/api\/rankings\/[a-z]+\/hole$/.test(pathname) && /^\d{1,3}$/.test(value)
+  if (key === 'course' || key === 'practice') return pathname === '/' && /^[a-z]{3,20}$/.test(value)
+  return false
+}
+
 // Strip credentials, query secrets, hashes, and hostnames from any URL or path string.
 export function sanitizePath(raw) {
   if (typeof raw !== 'string' || !raw) return ''
   try {
     const url = new URL(raw, 'https://local.invalid')
+    const cleanPath = url.pathname.replace(SECRET_PATTERN, '[redacted]').slice(0, 140)
     const kept = []
     for (const [key, value] of url.searchParams.entries()) {
-      if (SAFE_QUERY_KEYS.has(key) && /^[a-zA-Z0-9_-]{1,32}$/.test(value)) {
+      if (validQueryParam(cleanPath, key, value)) {
         kept.push(key + '=' + value)
       }
     }
-    const cleanPath = url.pathname.replace(SECRET_PATTERN, '[redacted]')
     return kept.length ? cleanPath + '?' + kept.join('&') : cleanPath
   } catch {
-    return raw.split(/[?#]/)[0].replace(SECRET_PATTERN, '[redacted]').slice(0, 160)
+    return raw.split(/[?#]/)[0].replace(SECRET_PATTERN, '[redacted]').slice(0, 140)
   }
-}
-
-export function redactText(value) {
-  if (typeof value !== 'string') return ''
-  return value.replace(SECRET_PATTERN, '[redacted]').slice(0, 200)
 }
 
 function createRing(limit) {
@@ -68,23 +81,8 @@ function createRing(limit) {
   }
 }
 
-export function createDiagnostics({
-  enabled = false,
-  maxFrames = DEFAULT_MAX_FRAMES,
-  maxStalls = DEFAULT_MAX_STALLS,
-  maxNetwork = DEFAULT_MAX_NETWORK,
-  stallThresholdMs = DEFAULT_STALL_MS,
-  now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
-} = {}) {
-  let active = Boolean(enabled)
-  const frames = createRing(maxFrames)
-  const stalls = createRing(maxStalls)
-  const completedRequests = createRing(maxNetwork)
-  const pendingRequests = new Map()
-  let nextReqId = 1
-  const listeners = new Set()
-
-  const meta = {
+function defaultMeta() {
+  return {
     renderer: '',
     quality: 'high',
     pixelRatio: null,
@@ -98,6 +96,45 @@ export function createDiagnostics({
     mode: 'lobby',
     phase: 'idle',
   }
+}
+
+export function createDiagnostics({
+  enabled = false,
+  maxFrames = DEFAULT_MAX_FRAMES,
+  maxStalls = DEFAULT_MAX_STALLS,
+  maxNetwork = DEFAULT_MAX_NETWORK,
+  maxPending = maxNetwork,
+  stallThresholdMs = DEFAULT_STALL_MS,
+  now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now()),
+} = {}) {
+  let active = Boolean(enabled)
+  // Lazily allocated only while enabled (M5: zero buffer allocation when disabled).
+  let frames = null
+  let stalls = null
+  let completedRequests = null
+  let pendingRequests = null
+  let droppedPending = 0
+  let nextReqId = 1
+  const listeners = new Set()
+  let meta = defaultMeta()
+
+  function initStorage() {
+    frames ??= createRing(maxFrames)
+    stalls ??= createRing(maxStalls)
+    completedRequests ??= createRing(maxNetwork)
+    pendingRequests ??= new Map()
+  }
+
+  function releaseStorage() {
+    frames = null
+    stalls = null
+    completedRequests = null
+    pendingRequests = null
+    droppedPending = 0
+    meta = defaultMeta()
+  }
+
+  if (active) initStorage()
 
   function notify() {
     for (const fn of listeners) {
@@ -111,22 +148,24 @@ export function createDiagnostics({
     const next = Boolean(flag)
     if (next === active) return active
     active = next
-    if (!active) clear()
+    if (active) initStorage()
+    else releaseStorage()
     notify()
     return active
   }
 
   function clear() {
-    frames.clear()
-    stalls.clear()
-    completedRequests.clear()
-    pendingRequests.clear()
+    frames?.clear()
+    stalls?.clear()
+    completedRequests?.clear()
+    pendingRequests?.clear()
+    droppedPending = 0
   }
 
   function updateContext(patch) {
     if (!active || !patch) return
-    if (typeof patch.renderer === 'string') meta.renderer = redactText(patch.renderer)
-    if (typeof patch.quality === 'string') meta.quality = patch.quality
+    if (typeof patch.renderer === 'string') meta.renderer = redactText(patch.renderer, 140)
+    if (typeof patch.quality === 'string') meta.quality = redactText(patch.quality, 24)
     if (Number.isFinite(patch.pixelRatio)) meta.pixelRatio = round1(patch.pixelRatio)
     if (Array.isArray(patch.drawingBuffer) && patch.drawingBuffer.length === 2) {
       meta.drawingBuffer = [
@@ -142,32 +181,48 @@ export function createDiagnostics({
     if (patch.hole !== undefined) {
       meta.hole = patch.hole
         ? {
-            id: typeof patch.hole.id === 'string' ? patch.hole.id : '',
-            name: typeof patch.hole.name === 'string' ? patch.hole.name : '',
+            id: typeof patch.hole.id === 'string' ? redactText(patch.hole.id, 48) : '',
+            name: typeof patch.hole.name === 'string' ? redactText(patch.hole.name, 64) : '',
             index: Number.isInteger(patch.hole.index) ? patch.hole.index : null,
-            layout: typeof patch.hole.layout === 'string' ? patch.hole.layout : '',
+            layout: typeof patch.hole.layout === 'string' ? redactText(patch.hole.layout, 32) : '',
           }
         : null
     }
-    if (typeof patch.mode === 'string') meta.mode = patch.mode
-    if (typeof patch.phase === 'string') meta.phase = patch.phase
+    if (typeof patch.mode === 'string') meta.mode = redactText(patch.mode, 32)
+    if (typeof patch.phase === 'string') meta.phase = redactText(patch.phase, 32)
   }
 
-  function recordFrame({ dt, renderMs = 0, skipped = false, reason = 'active' }) {
+  // Record animation cadence (`rafDt`) separately from submitted WebGL render latency (`renderCycleMs`).
+  function recordFrame({
+    rafDt = null,
+    dt = null,
+    renderCycleMs = null,
+    renderMs = 0,
+    skipped = false,
+    reason = 'active',
+  }) {
     if (!active) return
     const ts = Math.round(now())
+    const cadenceMs = Number.isFinite(rafDt) ? rafDt : dt
     const entry = {
       t: ts,
-      dt: round1(dt),
+      rafDt: round1(cadenceMs),
+      renderCycleMs: round1(renderCycleMs),
+      dt: round1(Number.isFinite(renderCycleMs) ? renderCycleMs : cadenceMs),
       renderMs: round1(renderMs),
       skipped: Boolean(skipped),
-      reason: String(reason),
+      reason: redactText(String(reason), 32),
     }
     frames.push(entry)
-    if (Number.isFinite(dt) && dt >= stallThresholdMs) {
+    const stallMetric = Number.isFinite(renderCycleMs)
+      ? Math.max(renderCycleMs, Number.isFinite(cadenceMs) ? cadenceMs : 0)
+      : cadenceMs
+    if (Number.isFinite(stallMetric) && stallMetric >= stallThresholdMs) {
       stalls.push({
         t: ts,
-        dt: round1(dt),
+        dt: round1(stallMetric),
+        rafDt: round1(cadenceMs),
+        renderCycleMs: round1(renderCycleMs),
         phase: meta.phase,
         mode: meta.mode,
         hole: meta.hole?.name || '',
@@ -179,9 +234,13 @@ export function createDiagnostics({
   }
 
   // Track pending and recent network requests by method/path/duration/status only.
-  // Never accepts or stores headers, tokens, request bodies, or response bodies.
+  // Enforces strict capacity on pendingRequests with explicit overflow accounting (M5).
   function beginRequest(method, url) {
     if (!active) return null
+    if (pendingRequests.size >= maxPending) {
+      droppedPending++
+      return null
+    }
     const id = nextReqId++
     const entry = {
       id,
@@ -194,7 +253,7 @@ export function createDiagnostics({
   }
 
   function endRequest(id, { status = null, ok = false, error = null } = {}) {
-    if (!active || id == null) return
+    if (!active || id == null || !pendingRequests) return
     const entry = pendingRequests.get(id)
     if (!entry) return
     pendingRequests.delete(id)
@@ -204,26 +263,33 @@ export function createDiagnostics({
       status: Number.isInteger(status) ? status : null,
       ok: Boolean(ok),
       durationMs: round1(Math.max(0, now() - entry.startedAt)),
-      ...(error ? { error: redactText(String(error)) } : {}),
+      ...(error ? { error: redactText(String(error), 64) } : {}),
     })
   }
 
+  function statsFor(values) {
+    if (!values.length) return { avg: null, p95: null }
+    const sorted = values.slice().sort((a, b) => a - b)
+    return {
+      avg: round1(sorted.reduce((a, b) => a + b, 0) / sorted.length),
+      p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))],
+    }
+  }
+
   function snapshot() {
-    const frameList = frames.toArray()
-    const rendered = frameList.filter((f) => !f.skipped && Number.isFinite(f.dt))
-    const dts = rendered.map((f) => f.dt).sort((a, b) => a - b)
-    const avgDtMs = dts.length
-      ? round1(dts.reduce((a, b) => a + b, 0) / dts.length)
-      : null
-    const p95DtMs = dts.length
-      ? dts[Math.min(dts.length - 1, Math.floor(dts.length * 0.95))]
-      : null
+    const frameList = frames ? frames.toArray() : []
+    const rafDts = frameList.map((f) => f.rafDt).filter(Number.isFinite)
+    const renderCycles = frameList.map((f) => f.renderCycleMs).filter(Number.isFinite)
+    const rafStats = statsFor(rafDts)
+    const renderStats = statsFor(renderCycles)
     const currentNow = now()
-    const pending = Array.from(pendingRequests.values()).map((r) => ({
-      method: r.method,
-      path: r.path,
-      elapsedMs: round1(Math.max(0, currentNow - r.startedAt)),
-    }))
+    const pending = pendingRequests
+      ? Array.from(pendingRequests.values()).map((r) => ({
+          method: r.method,
+          path: r.path,
+          elapsedMs: round1(Math.max(0, currentNow - r.startedAt)),
+        }))
+      : []
     return {
       enabled: active,
       capturedAt: new Date().toISOString(),
@@ -241,17 +307,23 @@ export function createDiagnostics({
       phase: meta.phase,
       summary: {
         bufferedFrames: frameList.length,
-        maxFrames: frames.capacity,
-        avgDtMs,
-        p95DtMs,
-        stallCount: stalls.size,
+        maxFrames,
+        avgDtMs: renderStats.avg ?? rafStats.avg,
+        p95DtMs: renderStats.p95 ?? rafStats.p95,
+        avgRafDtMs: rafStats.avg,
+        p95RafDtMs: rafStats.p95,
+        avgRenderCycleMs: renderStats.avg,
+        p95RenderCycleMs: renderStats.p95,
+        stallCount: stalls ? stalls.size : 0,
         pendingRequests: pending.length,
+        droppedPending,
       },
       frames: frameList,
-      stalls: stalls.toArray(),
+      stalls: stalls ? stalls.toArray() : [],
       network: {
         pending,
-        recent: completedRequests.toArray(),
+        recent: completedRequests ? completedRequests.toArray() : [],
+        droppedPending,
       },
     }
   }
@@ -276,44 +348,65 @@ export function createDiagnostics({
   }
 }
 
+// Lazily mounts the diagnostics HUD only while enabled (M5: zero DOM nodes when disabled).
 export function mountDiagnosticsOverlay(diagnostics, parent) {
-  const panel = document.createElement('aside')
-  panel.id = 'perfHud'
-  panel.className = 'perf-hud'
-  panel.setAttribute('aria-label', 'Performance diagnostics')
-  panel.hidden = !diagnostics.enabled
-
-  const line = document.createElement('span')
-  line.className = 'perf-summary'
-  const copyBtn = document.createElement('button')
-  copyBtn.type = 'button'
-  copyBtn.textContent = 'Copy'
-  copyBtn.title = 'Copy diagnostics JSON (no credentials)'
-  const closeBtn = document.createElement('button')
-  closeBtn.type = 'button'
-  closeBtn.textContent = '×'
-  closeBtn.setAttribute('aria-label', 'Disable performance diagnostics')
-  panel.append(line, copyBtn, closeBtn)
-  parent.append(panel)
-
+  let panel = null
+  let line = null
+  let copyBtn = null
   let copyFeedbackUntil = 0
-  copyBtn.onclick = async () => {
-    const json = JSON.stringify(diagnostics.snapshot(), null, 2)
-    try {
-      await navigator.clipboard.writeText(json)
-      copyBtn.textContent = 'Copied'
-    } catch {
-      copyBtn.textContent = 'Logged'
-      console.info('[AstraLinks Perf]', json)
-    }
-    copyFeedbackUntil = performance.now() + 1500
-  }
-  closeBtn.onclick = () => diagnostics.disable()
-
   let lastPaint = 0
+
+  function ensureMounted() {
+    if (panel) return
+    panel = document.createElement('aside')
+    panel.id = 'perfHud'
+    panel.className = 'perf-hud'
+    panel.setAttribute('aria-label', 'Performance diagnostics')
+
+    line = document.createElement('span')
+    line.className = 'perf-summary'
+    copyBtn = document.createElement('button')
+    copyBtn.type = 'button'
+    copyBtn.textContent = 'Copy'
+    copyBtn.title = 'Copy diagnostics JSON (no credentials)'
+    const closeBtn = document.createElement('button')
+    closeBtn.type = 'button'
+    closeBtn.textContent = '×'
+    closeBtn.setAttribute('aria-label', 'Disable performance diagnostics')
+    panel.append(line, copyBtn, closeBtn)
+    parent.append(panel)
+
+    copyBtn.onclick = async () => {
+      const json = JSON.stringify(diagnostics.snapshot(), null, 2)
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+        await navigator.clipboard.writeText(json)
+        copyBtn.textContent = 'Copied'
+      } catch {
+        // M7: Do not auto-dump full diagnostic snapshots into the browser console.
+        copyBtn.textContent = 'Use API'
+      }
+      copyFeedbackUntil = performance.now() + 1500
+    }
+    closeBtn.onclick = () => diagnostics.disable()
+  }
+
+  function unmount() {
+    if (!panel) return
+    panel.remove()
+    panel = null
+    line = null
+    copyBtn = null
+    copyFeedbackUntil = 0
+    lastPaint = 0
+  }
+
   function refresh(now = performance.now()) {
-    panel.hidden = !diagnostics.enabled
-    if (!diagnostics.enabled) return
+    if (!diagnostics.enabled) {
+      unmount()
+      return
+    }
+    ensureMounted()
     if (now - lastPaint < 250) return
     lastPaint = now
     if (copyFeedbackUntil && now >= copyFeedbackUntil) {
@@ -341,6 +434,7 @@ export function mountDiagnosticsOverlay(diagnostics, parent) {
       net
   }
 
+  if (diagnostics.enabled) refresh(performance.now() + 300)
   diagnostics.subscribe(() => refresh(performance.now() + 300))
-  return { panel, refresh }
+  return { refresh }
 }

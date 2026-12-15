@@ -273,13 +273,16 @@ export function fescue(world, terrain, hole, uniforms) {
     fragmentShader:
       visibility + `varying vec3 tint;void main(){clearBallView();gl_FragColor=vec4(tint,1.);}`,
   })
+  // Conservative max wind displacement at 30 mph (breeze=2.0, length<=1.45, gust<=0.80 -> ~2.32 yd)
+  const MAX_WIND_SWAY_PAD = 2.6
   for (const bucket of buckets.values()) {
     if (!bucket.faces.length) continue
     const g = geometry(bucket.pos, bucket.faces, bucket.colors)
     g.setAttribute('bend', new T.Float32BufferAttribute(bucket.bend, 2))
     g.computeBoundingBox()
-    g.boundingBox.expandByScalar(1.5)
+    g.boundingBox.expandByScalar(MAX_WIND_SWAY_PAD)
     g.computeBoundingSphere()
+    g.boundingSphere.radius += MAX_WIND_SWAY_PAD
     addMesh(world, g, grassMat)
   }
 }

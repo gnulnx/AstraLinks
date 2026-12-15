@@ -91,4 +91,57 @@ test('sanitizePath and redactText strip credentials, tokens, recovery codes, and
   const serialized = JSON.stringify(diag.snapshot())
   assert.doesNotMatch(serialized, new RegExp(token))
   assert.doesNotMatch(serialized, new RegExp(recovery))
+
+  // M7: Reject secret/hex tokens even under allowlisted param names & sanitize metadata
+  assert.equal(sanitizePath('/api/rankings/tideline/hole?index=' + recovery), '/api/rankings/tideline/hole')
+  assert.equal(sanitizePath('/?course=' + recovery + '&practice=stormbreak'), '/?practice=stormbreak')
+  assert.equal(sanitizePath('/other?index=3&course=tideline'), '/other')
+  diag.updateContext({
+    renderer: 'Renderer Bearer ' + token + ' ' + 'x'.repeat(200),
+    hole: { id: 'tideline', name: 'Secret code=' + recovery, index: 0, layout: 'stormbreak' },
+  })
+  const metaSnap = diag.snapshot()
+  assert.ok(metaSnap.renderer.length <= 140)
+  assert.doesNotMatch(metaSnap.renderer, new RegExp(token))
+  assert.doesNotMatch(metaSnap.hole.name, new RegExp(recovery))
+})
+
+test('pending requests stay strictly bounded with overflow accounting and separate cadence vs render latency', () => {
+  let clock = 500
+  const diag = createDiagnostics({
+    enabled: true,
+    maxFrames: 16,
+    maxStalls: 8,
+    maxNetwork: 6,
+    maxPending: 3,
+    stallThresholdMs: 50,
+    now: () => clock,
+  })
+  const ids = []
+  for (let i = 0; i < 6; i++) {
+    ids.push(diag.beginRequest('GET', '/api/rankings/tideline/hole?index=' + i))
+  }
+  assert.equal(ids.filter((id) => id !== null).length, 3)
+  assert.equal(ids.filter((id) => id === null).length, 3)
+  let snap = diag.snapshot()
+  assert.equal(snap.network.pending.length, 3)
+  assert.equal(snap.network.droppedPending, 3)
+
+  // M6: Record smooth 16.7ms rAF ticks alongside a 280ms submitted render cycle
+  diag.recordFrame({ rafDt: 16.7, renderCycleMs: 280, renderMs: 22, skipped: false, reason: 'active' })
+  diag.recordFrame({ rafDt: 16.7, renderCycleMs: null, renderMs: 0, skipped: true, reason: 'swing-guard' })
+  diag.recordFrame({ rafDt: 16.7, renderCycleMs: null, renderMs: 0, skipped: true, reason: 'swing-guard' })
+  snap = diag.snapshot()
+  assert.equal(snap.summary.avgRafDtMs, 16.7)
+  assert.equal(snap.summary.avgRenderCycleMs, 280)
+  assert.equal(snap.stalls.length, 1)
+  assert.equal(snap.stalls[0].renderCycleMs, 280)
+
+  // Disabling releases buffers and resets state cleanly (M5)
+  diag.disable()
+  const off = diag.snapshot()
+  assert.equal(off.enabled, false)
+  assert.equal(off.frames.length, 0)
+  assert.equal(off.network.pending.length, 0)
+  assert.equal(off.network.droppedPending, 0)
 })

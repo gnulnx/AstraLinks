@@ -148,26 +148,55 @@ export function oceanMaterial(chart, clock, plan, sunOffset = { value: new T.Vec
 }
 export function addOcean(world, chart, clock, plan, sunOffset) {
   const water = oceanMaterial(chart, clock, plan, sunOffset)
-  // Sample waves cleanly (~5 yd grid for ~26 yd wavelengths) across 4 frustum-cullable Z-strips.
+  // Near animated water: 4 frustum-cullable Z-strips with tight bounding spheres (~270 yd radius).
   const strips = 4
   const segX = 96
   const segZPerStrip = 34
-  const stripDepth = 716 / strips
-  const zMin = -268 - 716 / 2
+  const nearWidth = 500
+  const nearDepth = 716
+  const stripDepth = nearDepth / strips
+  const zMin = -268 - nearDepth / 2
+  const zMax = -268 + nearDepth / 2
+  const xMin = -nearWidth / 2
+  const xMax = nearWidth / 2
+  const WAVE_PAD = 6
+
   for (let s = 0; s < strips; s++) {
     const centerZ = zMin + (s + 0.5) * stripDepth
-    const surface = new T.PlaneGeometry(500, stripDepth, segX, segZPerStrip)
+    const surface = new T.PlaneGeometry(nearWidth, stripDepth, segX, segZPerStrip)
     surface.rotateX(-Math.PI / 2).translate(0, 0, centerZ)
-    const pos = surface.attributes.position
-    for (let i = 0; i < pos.count; i++) {
-      if (Math.abs(pos.getX(i)) > 249) pos.setX(i, pos.getX(i) * 8)
-      if (Math.abs(pos.getZ(i) + 268) > 357) pos.setZ(i, (pos.getZ(i) + 268) * 8 - 268)
-    }
     surface.computeBoundingBox()
-    surface.boundingBox.min.y -= 6
-    surface.boundingBox.max.y += 6
+    surface.boundingBox.min.y -= WAVE_PAD
+    surface.boundingBox.max.y += WAVE_PAD
     surface.computeBoundingSphere()
+    surface.boundingSphere.radius += WAVE_PAD
     world.add(new T.Mesh(surface, water))
+  }
+
+  // Separate lightweight distant horizon skirt (waves fade to 0 past radius 355),
+  // keeping near-water strip bounding spheres tight for frustum culling (M4).
+  const farXMin = xMin * 8
+  const farXMax = xMax * 8
+  const farZMin = (zMin + 268) * 8 - 268
+  const farZMax = (zMax + 268) * 8 - 268
+  const skirtStrips = [
+    // North band (z: farZMin..zMin, full far width)
+    [farXMin, farXMax, farZMin, zMin],
+    // South band (z: zMax..farZMax, full far width)
+    [farXMin, farXMax, zMax, farZMax],
+    // West band (x: farXMin..xMin, z: zMin..zMax)
+    [farXMin, xMin, zMin, zMax],
+    // East band (x: xMax..farXMax, z: zMin..zMax)
+    [xMax, farXMax, zMin, zMax],
+  ]
+  for (const [aX, bX, aZ, bZ] of skirtStrips) {
+    const w = bX - aX
+    const d = bZ - aZ
+    const skirt = new T.PlaneGeometry(w, d, 4, 4)
+    skirt.rotateX(-Math.PI / 2).translate((aX + bX) * 0.5, 0, (aZ + bZ) * 0.5)
+    skirt.computeBoundingBox()
+    skirt.computeBoundingSphere()
+    world.add(new T.Mesh(skirt, water))
   }
   return () => chart.texture.dispose()
 }

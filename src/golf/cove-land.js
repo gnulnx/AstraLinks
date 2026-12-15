@@ -16,17 +16,15 @@ function addChunked(world, buckets, material, configure) {
 }
 
 // Smooth monotonic mapping concentrating columns across [lo, hi] within [left, right].
-function sampleAcross(u, left, right, lo, hi) {
+function sampleAcross(u, left, right, lo, hi, midFrac = 0.7) {
   const cLo = Math.max(left, Math.min(right, lo))
   const cHi = Math.max(cLo, Math.min(right, hi))
   const span = Math.max(1e-4, right - left)
   const leftSpan = cLo - left
   const midSpan = cHi - cLo
   const rightSpan = right - cHi
-  if (midSpan >= span * 0.85 || midSpan < 1) return right - span * u
-  // Allocate ~70% of columns to the playable corridor, split the rest proportionally.
+  if (midSpan >= span * 0.88 || midSpan < 1) return right - span * u
   const outsideSpan = leftSpan + rightSpan
-  const midFrac = 0.7
   const rightFrac = outsideSpan > 0 ? (1 - midFrac) * (rightSpan / outsideSpan) : 0
   const leftFrac = 1 - midFrac - rightFrac
   // u runs from right (0) to left (1), matching the original rim-first winding order.
@@ -42,9 +40,15 @@ function sampleAcross(u, left, right, lo, hi) {
   return cLo - leftSpan * (t * 0.35 + t * t * 0.65)
 }
 
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
 // Sample the putting surface and the cliff cap along exactly the same rim.
-// Densify the rows around sharp corners, greens, tees and bunkers instead of
-// oversampling distant rough, and split into frustum-cullable Z-bands.
+// Densify rows and columns tightly over playable greens/perimeters (matching or
+// beating uniform fine tessellation) while keeping distant rough lean and split
+// into frustum-cullable Z-bands.
 export function buildLand(world, hole, terrain, grass, clock, puttingLab = false) {
   const {
     height,
@@ -57,18 +61,19 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     cut = [],
     rim = [],
     west = []
-  const across = terrain.plan ? 88 : 80
+  const across = terrain.plan ? 104 : 104
+  const pinX = hole.pin.x
   const pinZ = hole.pin.z
   const teeZ = hole.tee.z
   const bunkerBands = hole.bunkers.map((b) => [b.z - b.rz - 4, b.z + b.rz + 4])
   const rowCountRef = { count: 0 }
 
   function rowSpacing(z, slope) {
-    // Keep green and apron razor-crisp for putting contours and Putting Lab reads.
-    if (Math.abs(z - pinZ) <= 26) return 0.72
+    // Keep green and its entire perimeter at fine 0.54 yd longitudinal density.
+    if (Math.abs(z - pinZ) <= 28) return 0.54
     if (Math.abs(z - teeZ) <= 16) return 1.05
     for (const [bMin, bMax] of bunkerBands) {
-      if (z >= bMin && z <= bMax) return 1.15
+      if (z >= bMin && z <= bMax) return 1.05
     }
     // Far behind the tee or well beyond the pin: coarser sampling.
     if (z > teeZ + 22 || z < pinZ - 42) return 3.4
@@ -84,27 +89,33 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     const width = Math.min(82, 240 + x)
     const base = pos.length / 3
     rim.push([x, height(x, z), z])
-    let corLo = left
+    const greenFocus = 1 - smoothstep(26, 44, Math.abs(z - pinZ))
+    const greenLo = pinX - 21
+    const greenHi = pinX + 21
+    let corLo = x - width
     let corHi = x
     if (terrain.plan) {
       const strip = terrain.plan.at(-z)
       corLo = strip.x - strip.w - 22
       corHi = strip.x + strip.w + 22
-      if (Math.abs(z - pinZ) <= 30) {
-        corLo = Math.min(corLo, hole.pin.x - 28)
-        corHi = Math.max(corHi, hole.pin.x + 28)
-      }
       if (Math.abs(z - teeZ) <= 18) {
         corLo = Math.min(corLo, hole.tee.x - 16)
         corHi = Math.max(corHi, hole.tee.x + 16)
       }
       if (x - corHi < 28) corHi = x
     }
+    const focusLo = corLo + (greenLo - corLo) * greenFocus
+    const focusHi = corHi + (greenHi - corHi) * greenFocus
+    const midFrac = 0.7 + 0.16 * greenFocus
     for (let i = 0; i <= across; i++) {
       const u = i / across
-      const px = terrain.plan
-        ? Math.max(left, sampleAcross(u, left, x, corLo, corHi))
-        : x - width * u - (240 + x - width) * u ** 6
+      const basePx = terrain.plan
+        ? Math.max(left, sampleAcross(u, left, x, focusLo, focusHi, midFrac))
+        : greenFocus > 0
+          ? (1 - greenFocus) * (x - width * u - (240 + x - width) * u ** 6) +
+            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.86))
+          : x - width * u - (240 + x - width) * u ** 6
+      const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)
       pos.push(px, y, z)
       cut.push(

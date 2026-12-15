@@ -175,3 +175,106 @@ test('tab backgrounding ignores elapsed gap and never falsely downgrades or arms
   assert.equal(check.quality.name, 'high')
   assert.equal(check.swingGuardArmed, false)
 })
+
+test('severe 350ms stalls reserve rendering-free rAF callbacks for DOM and input', () => {
+  const guard = createRenderGuard({ warmupFrames: 0 })
+  let t = 1000
+  guard.markInteractive(t)
+  let rendered = 0
+  let skippedRecovery = 0
+  for (let i = 0; i < 15; i++) {
+    guard.beginFrame(t, { swingActive: false, rafDelta: i === 0 ? 16.7 : 350 })
+    const decision = guard.shouldRender3D(t, { swingActive: false, animating: false })
+    if (decision.render) {
+      rendered++
+      guard.markRendered(t)
+      // Simulate heavy 350ms blocked render completion
+      t += 350
+    } else {
+      if (decision.reason === 'stall-recovery' || decision.reason === 'tier-pace') {
+        skippedRecovery++
+      }
+      // Unblocked rAF tick finishes at 16.7ms so DOM/input paints smoothly
+      t += 16.7
+    }
+    guard.markInteractive(t)
+  }
+  assert.ok(skippedRecovery >= 4, 'expected stall-recovery skipped rAF ticks, got ' + skippedRecovery)
+  assert.ok(rendered < 10, 'expected throttled WebGL submissions under 350ms stalls, got ' + rendered)
+  assert.equal(guard.state().swingGuardArmed, true)
+})
+
+test('healthy 30Hz display stays on high tier and recovers cleanly if transiently degraded', () => {
+  const guard = createRenderGuard({ warmupFrames: 0 })
+  let t = 1000
+  guard.markInteractive(t)
+  // Establish steady 30Hz (33.3ms) display cadence
+  for (let i = 0; i < 40; i++) {
+    const check = guard.beginFrame(t, { swingActive: i >= 20 && i < 30, rafDelta: 33.3 })
+    assert.equal(check.quality.name, 'high')
+    assert.equal(check.swingGuardArmed, false)
+    const dec = guard.shouldRender3D(t, { swingActive: i >= 20 && i < 30 })
+    assert.equal(dec.render, true)
+    guard.markRendered(t)
+    t += 33.3
+  }
+  // Force a real slowdown burst -> downgrades from high to medium
+  for (let i = 0; i < 4; i++) {
+    guard.beginFrame(t, { rafDelta: 120 })
+    guard.markRendered(t)
+    t += 120
+  }
+  assert.equal(guard.tier().name, 'medium')
+  // Wait past cooldown, then resume healthy 30Hz -> upgrades back to high and disarms guard
+  t += 5500
+  for (let i = 0; i < 60; i++) {
+    guard.beginFrame(t, { rafDelta: 33.3 })
+    guard.markRendered(t)
+    t += 33.3
+  }
+  assert.equal(guard.tier().name, 'high')
+  assert.equal(guard.state().swingGuardArmed, false)
+})
+
+test('isolated 350ms GC hitch on a healthy 60Hz device does not degrade quality or arm guard', () => {
+  const guard = createRenderGuard({ warmupFrames: 0 })
+  let t = 1000
+  guard.markInteractive(t)
+  for (let i = 0; i < 12; i++) {
+    guard.beginFrame(t, { rafDelta: 16.7 })
+    guard.markRendered(t)
+    t += 16.7
+  }
+  // Single isolated 350ms GC pause while not swinging
+  t += 350
+  const spike = guard.beginFrame(t, { swingActive: false, rafDelta: 350 })
+  assert.equal(spike.quality.name, 'high')
+  assert.equal(spike.swingGuardArmed, false)
+  // Followed by healthy 60Hz frames
+  for (let i = 0; i < 15; i++) {
+    const check = guard.beginFrame(t, { rafDelta: 16.7 })
+    assert.equal(check.quality.name, 'high')
+    assert.equal(check.swingGuardArmed, false)
+    guard.markRendered(t)
+    t += 16.7
+  }
+})
+
+test('resetWarmup clears stale per-hole measurement window without erasing learned cadence', () => {
+  const guard = createRenderGuard({ warmupFrames: 2 })
+  let t = 1000
+  // Warm up and record one slow sample on hole 1
+  for (let i = 0; i < 4; i++) {
+    guard.beginFrame(t, { rafDelta: 16.7 })
+    guard.markRendered(t)
+    t += i === 3 ? 95 : 16.7
+  }
+  guard.beginFrame(t, { rafDelta: 95 })
+  // Transition to hole 2: warmup resets so next hole's shader compile spike doesn't compound
+  guard.resetWarmup()
+  guard.markRendered(t)
+  t += 400
+  const postHoleLoad = guard.beginFrame(t, { rafDelta: 400 })
+  assert.equal(postHoleLoad.quality.name, 'high')
+  assert.equal(postHoleLoad.swingGuardArmed, false)
+})

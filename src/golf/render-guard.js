@@ -1,6 +1,7 @@
-// Adaptive rendering quality, idle frame throttling, and swing-phase 3D render guard.
+// Adaptive rendering quality, dynamic completion-based frame pacing, idle frame
+// throttling, and swing-phase 3D render guard.
 // Keeps the swing meter and controls responsive on stalled or software-rendered GPUs
-// while preserving full 60fps 3D animation on healthy hardware-accelerated devices.
+// while preserving full native-cadence 3D animation on healthy devices (30/60/120 Hz).
 
 export const QUALITY_TIERS = {
   high: {
@@ -39,24 +40,28 @@ const DEFAULTS = {
   warmupFrames: 4,
   windowSize: 12,
   minSamples: 6,
-  // Thresholds for arming the swing render guard.
+  cadenceWindowSize: 24,
+  // Thresholds for arming the swing render guard (also scaled by display cadence).
   swingGuardSlowMs: 55,
   swingGuardSlowCount: 3,
   swingGuardStallMs: 110,
   swingGuardStallCount: 2,
-  swingGuardMidSwingStallMs: 70,
+  swingGuardMidSwingStallMs: 75,
   swingGuardRecoverMs: 28,
-  swingGuardRecoverStreak: 30,
-  // Thresholds for stepping quality down / up with hysteresis.
-  // Evaluated over a rolling window so triple-buffered periodic stalls
-  // (e.g. [16.7, 16.7, 350ms]) are caught immediately while an isolated
-  // GC or shader-compile hitch never degrades a healthy GPU.
-  downFromHighAvgMs: 42,
+  swingGuardRecoverStreak: 24,
+  // Outlier-resistant tier downgrade rules (median + multi-stall count).
+  downFromHighMedianMs: 42,
   downFromHighStallMs: 80,
   downFromHighStallCount: 2,
-  downFromMediumAvgMs: 75,
+  downFromMediumMedianMs: 75,
   downFromMediumStallMs: 140,
   downFromMediumStallCount: 2,
+  // Severe stall recovery: reserve rendering-free rAF callbacks after a stall
+  // so DOM controls and input paint promptly without waiting behind another render.
+  severeStallMs: 120,
+  heavyStallMs: 240,
+  maxRecoveryCooldownMs: 180,
+  // Hysteresis for stepping back up.
   upgradeMaxMs: 24,
   upgradeStreak: 24,
   upgradeCooldownMs: 5000,
@@ -64,17 +69,28 @@ const DEFAULTS = {
   idleDelayMs: 1200,
 }
 
+function percentile(sorted, p) {
+  if (!sorted.length) return 0
+  const idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))
+  return sorted[idx]
+}
+
 export function createRenderGuard(options = {}) {
   const cfg = { ...DEFAULTS, ...options }
   let tierIndex = 2 // 'high'
   let swingGuardArmed = false
   let recentCycles = []
+  let cadenceSamples = []
+  let baselineFrameMs = 16.7
   let warmupRemaining = cfg.warmupFrames
   let guardHealthyStreak = 0
   let upgradeHealthyStreak = 0
   let lastDowngradeAt = -Infinity
   let lastInteractiveAt = 0
   let lastRenderSubmittedAt = -Infinity
+  let lastRenderCompletedAt = -Infinity
+  let nextAllowedRenderAt = 0
+  let cooldownSkipFrames = 0
   let pendingRenderMeasure = false
   let pendingRenderStartedAt = 0
   let ewmaRenderCycleMs = 16.7
@@ -87,6 +103,22 @@ export function createRenderGuard(options = {}) {
     return QUALITY_TIERS[TIER_ORDER[tierIndex]]
   }
 
+  function effectiveCadenceMs() {
+    return Math.max(16.7, Math.min(36, baselineFrameMs))
+  }
+
+  function updateCadence(rafDelta) {
+    if (!Number.isFinite(rafDelta) || rafDelta < 4 || rafDelta > 80) return
+    cadenceSamples.push(rafDelta)
+    if (cadenceSamples.length > cfg.cadenceWindowSize) cadenceSamples.shift()
+    if (cadenceSamples.length >= 6) {
+      const sorted = cadenceSamples.slice().sort((a, b) => a - b)
+      // Use the 20th percentile of observed rAF deltas as the display's natural refresh cadence.
+      const p20 = percentile(sorted, 0.2)
+      baselineFrameMs = Math.max(8, Math.min(36, p20))
+    }
+  }
+
   function resetWindow() {
     recentCycles = []
     upgradeHealthyStreak = 0
@@ -94,6 +126,11 @@ export function createRenderGuard(options = {}) {
 
   function resetWarmup() {
     warmupRemaining = cfg.warmupFrames
+    recentCycles = []
+    guardHealthyStreak = 0
+    upgradeHealthyStreak = 0
+    cooldownSkipFrames = 0
+    nextAllowedRenderAt = 0
     pendingRenderMeasure = false
   }
 
@@ -115,9 +152,11 @@ export function createRenderGuard(options = {}) {
 
   // Call at the start of every rAF tick before deciding whether to submit a 3D frame.
   // Measures the real GPU-pacing cycle time since the previous submitted 3D render.
-  function beginFrame(now, { swingActive = false } = {}) {
+  function beginFrame(now, { swingActive = false, rafDelta = null } = {}) {
     let measuredCycleMs = null
     let tierChanged = false
+
+    if (!hidden && rafDelta !== null) updateCadence(rafDelta)
 
     if (pendingRenderMeasure) {
       pendingRenderMeasure = false
@@ -125,6 +164,20 @@ export function createRenderGuard(options = {}) {
       if (!hidden && cycle > 0 && cycle <= cfg.maxValidGapMs) {
         measuredCycleMs = cycle
         lastRenderCycleMs = cycle
+        lastRenderCompletedAt = now
+        if (rafDelta === null) updateCadence(cycle)
+
+        const cadence = effectiveCadenceMs()
+        const downHighMedian = Math.max(cfg.downFromHighMedianMs, cadence * 1.65)
+        const downHighStall = Math.max(cfg.downFromHighStallMs, cadence * 2.4)
+        const downMedMedian = Math.max(cfg.downFromMediumMedianMs, cadence * 2.2)
+        const downMedStall = Math.max(cfg.downFromMediumStallMs, cadence * 3.5)
+        const guardSlow = Math.max(cfg.swingGuardSlowMs, cadence * 1.8)
+        const guardStall = Math.max(cfg.swingGuardStallMs, cadence * 3.0)
+        const guardMidStall = Math.max(cfg.swingGuardMidSwingStallMs, cadence * 2.2)
+        const upgradeLimit = Math.max(cfg.upgradeMaxMs, cadence * 1.25)
+        const guardRecoverLimit = Math.max(cfg.swingGuardRecoverMs, cadence * 1.35)
+
         if (warmupRemaining > 0 && !swingActive) {
           warmupRemaining--
         } else {
@@ -133,63 +186,79 @@ export function createRenderGuard(options = {}) {
           recentCycles.push(cycle)
           if (recentCycles.length > cfg.windowSize) recentCycles.shift()
 
-          const avgCycle =
-            recentCycles.reduce((sum, v) => sum + v, 0) / recentCycles.length
-          const slowGuardCount = recentCycles.filter((v) => v >= cfg.swingGuardSlowMs).length
-          const sharpGuardCount = recentCycles.filter((v) => v >= cfg.swingGuardStallMs).length
+          // H3: After a severe stall, explicitly reserve rendering-free rAF callbacks
+          // and schedule the next allowed WebGL submission relative to observed completion `now`.
+          if (cycle >= cfg.severeStallMs) {
+            const skip = cycle >= cfg.heavyStallMs ? 2 : 1
+            cooldownSkipFrames = Math.max(cooldownSkipFrames, skip)
+            const cooldownMs = Math.min(cfg.maxRecoveryCooldownMs, Math.round(cycle * 0.4))
+            nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + cooldownMs)
+          } else if (tierIndex < 2) {
+            const activeTier = tier()
+            const paceAfterComplete = Math.max(
+              activeTier.minInteractiveIntervalMs * 0.5,
+              Math.min(cfg.maxRecoveryCooldownMs, Math.round(ewmaRenderCycleMs * 0.35)),
+            )
+            nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + paceAfterComplete)
+          }
+
+          const sorted = recentCycles.slice().sort((a, b) => a - b)
+          const medianCycle = percentile(sorted, 0.5)
+          const slowGuardCount = recentCycles.filter((v) => v >= guardSlow).length
+          const sharpGuardCount = recentCycles.filter((v) => v >= guardStall).length
 
           // Swing guard arming / disarming
           if (
             sharpGuardCount >= cfg.swingGuardStallCount ||
-            (swingActive && cycle >= cfg.swingGuardMidSwingStallMs) ||
+            (swingActive && cycle >= guardMidStall) ||
             slowGuardCount >= cfg.swingGuardSlowCount
           ) {
             swingGuardArmed = true
             guardHealthyStreak = 0
-          } else if (cycle <= cfg.swingGuardRecoverMs && tierIndex === 2) {
+          } else if (cycle <= guardRecoverLimit && tierIndex === 2) {
             guardHealthyStreak++
             if (guardHealthyStreak >= cfg.swingGuardRecoverStreak) {
               swingGuardArmed = false
               guardHealthyStreak = 0
             }
-          } else {
+          } else if (cycle > guardRecoverLimit) {
             guardHealthyStreak = 0
           }
 
-          // Quality tier downgrade / upgrade with hysteresis
+          // Outlier-resistant quality tier downgrade / upgrade with hysteresis
           if (tierIndex === 2) {
-            const stalls = recentCycles.filter((v) => v >= cfg.downFromHighStallMs).length
+            const stalls = recentCycles.filter((v) => v >= downHighStall).length
             if (
               stalls >= cfg.downFromHighStallCount ||
-              (recentCycles.length >= cfg.minSamples && avgCycle >= cfg.downFromHighAvgMs)
+              (recentCycles.length >= cfg.minSamples && medianCycle >= downHighMedian)
             ) {
               tierChanged = downgrade(now)
             }
           } else if (tierIndex === 1) {
-            const stalls = recentCycles.filter((v) => v >= cfg.downFromMediumStallMs).length
+            const stalls = recentCycles.filter((v) => v >= downMedStall).length
             if (
               stalls >= cfg.downFromMediumStallCount ||
-              (recentCycles.length >= cfg.minSamples && avgCycle >= cfg.downFromMediumAvgMs)
+              (recentCycles.length >= cfg.minSamples && medianCycle >= downMedMedian)
             ) {
               tierChanged = downgrade(now)
             } else if (
-              cycle <= cfg.upgradeMaxMs &&
+              cycle <= upgradeLimit &&
               now - lastDowngradeAt >= cfg.upgradeCooldownMs
             ) {
               upgradeHealthyStreak++
               if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
-            } else if (cycle > cfg.upgradeMaxMs) {
+            } else if (cycle > upgradeLimit) {
               upgradeHealthyStreak = 0
             }
           } else {
             // tierIndex === 0 ('low')
             if (
-              cycle <= cfg.upgradeMaxMs &&
+              cycle <= upgradeLimit &&
               now - lastDowngradeAt >= cfg.upgradeCooldownMs
             ) {
               upgradeHealthyStreak++
               if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
-            } else if (cycle > cfg.upgradeMaxMs) {
+            } else if (cycle > upgradeLimit) {
               upgradeHealthyStreak = 0
             }
           }
@@ -218,33 +287,30 @@ export function createRenderGuard(options = {}) {
       return { render: false, reason: 'swing-guard' }
     }
     if (force) {
+      cooldownSkipFrames = 0
       return { render: true, reason: 'active' }
     }
+    // H3: Reserve rendering-free rAF callbacks after a severe stall so DOM updates
+    // and user input are guaranteed paint slots even under sustained 300-500ms stalls.
+    if (cooldownSkipFrames > 0) {
+      cooldownSkipFrames--
+      skippedFrames++
+      return { render: false, reason: 'stall-recovery' }
+    }
     const activeTier = tier()
-    // Dynamic frame pacing on degraded tiers: never submit 3D frames faster than
-    // the GPU can complete them, keeping the swap-chain queue depth <= 1 so DOM
-    // controls and aim updates paint promptly between 3D frames.
-    const paceMs =
-      activeTier.minInteractiveIntervalMs > 0
-        ? Math.max(activeTier.minInteractiveIntervalMs, Math.min(260, ewmaRenderCycleMs))
-        : 0
+    if (tierIndex < 2 && now < nextAllowedRenderAt) {
+      skippedFrames++
+      return { render: false, reason: 'paced' }
+    }
     if (animating || swingActive) {
-      if (paceMs > 0 && now - lastRenderSubmittedAt < paceMs) {
-        skippedFrames++
-        return { render: false, reason: 'paced' }
-      }
       return { render: true, reason: 'active' }
     }
     const sinceInteractive = now - lastInteractiveAt
     if (sinceInteractive < cfg.idleDelayMs) {
-      if (paceMs > 0 && now - lastRenderSubmittedAt < paceMs) {
-        skippedFrames++
-        return { render: false, reason: 'paced' }
-      }
       return { render: true, reason: 'interactive' }
     }
-    const idleIntervalMs = Math.max(1000 / activeTier.idleFps, paceMs)
-    if (now - lastRenderSubmittedAt >= idleIntervalMs) {
+    const idleIntervalMs = 1000 / activeTier.idleFps
+    if (now - lastRenderSubmittedAt >= idleIntervalMs - 1.5) {
       return { render: true, reason: 'idle-tick' }
     }
     skippedFrames++
@@ -260,14 +326,17 @@ export function createRenderGuard(options = {}) {
   }
 
   // Call on any user action (aim, club, spin, flyover, hole switch, resize, modal close)
-  // so the next 3D frame updates immediately without waiting for an idle tick.
+  // so the next 3D frame updates promptly without waiting for an idle tick.
   function markInteractive(now) {
     lastInteractiveAt = now
   }
 
   function setHidden(isHidden) {
     hidden = Boolean(isHidden)
-    if (hidden) pendingRenderMeasure = false
+    if (hidden) {
+      pendingRenderMeasure = false
+      cooldownSkipFrames = 0
+    }
   }
 
   function state() {
@@ -275,6 +344,7 @@ export function createRenderGuard(options = {}) {
       quality: tier(),
       tier: tier().name,
       swingGuardArmed,
+      baselineFrameMs: Math.round(baselineFrameMs * 10) / 10,
       ewmaRenderCycleMs: Math.round(ewmaRenderCycleMs * 10) / 10,
       lastRenderCycleMs: Math.round(lastRenderCycleMs * 10) / 10,
       renderedFrames,

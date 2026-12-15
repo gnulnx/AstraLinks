@@ -891,7 +891,8 @@ th {
   left: 50%;
   top: 10px;
   transform: translateX(-50%);
-  z-index: 4;
+  z-index: 3;
+  pointer-events: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -909,6 +910,7 @@ th {
   text-overflow: ellipsis;
 }
 #game #perfHud button {
+  pointer-events: auto;
   padding: 2px 6px;
   border: 1px solid var(--rule);
   font: 600 11px/1.2 var(--mono);
@@ -917,4 +919,15 @@ th {
 #game #perfHud button:hover {
   color: var(--cream);
   border-color: var(--brass);
+}
+@media (max-width: 720px) {
+  #perfHud {
+    left: 8px;
+    top: 136px;
+    transform: none;
+    max-width: calc(100vw - 164px);
+    font-size: 10px;
+    gap: 5px;
+    padding: 3px 6px;
+  }
 }
