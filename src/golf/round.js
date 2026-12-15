@@ -71,7 +71,7 @@ export function sampleShot(s, f) {
     // Linger at launch to let the viewer cross the lip with the ball.
     const progress = s.air.chase ? elapsed * (1 - 0.58 * (1 - elapsed) ** 3) : elapsed
     return {
-      ...interpolate(s.from, s.air.end, progress),
+      ...carryPoint(s.from, s.air.end, progress, s.air.bend),
       y: arcHeight(s.air.launch, s.air.peak, progress * s.air.travel),
     }
   }
@@ -111,10 +111,39 @@ function interpolate(from, to, progress) {
 function arcHeight(launch, peak, t) {
   return launch + 4 * peak * t * (1 - t)
 }
-function traceCarry(hole, terrain, from, target, peak) {
+function carryPoint(from, end, u, bend) {
+  const point = interpolate(from, end, u)
+  if (bend) {
+    // Replace linear crosswind drift with 2u² - u³. Launch along the
+    // strike and meet the original landing point and heading at u = 1.
+    const offset = u * (1 - u) ** 2
+    point.x -= bend.x * offset
+    point.z -= bend.z * offset
+  }
+  return point
+}
+function traceCarry(hole, terrain, from, target, peak, direction) {
   const launch = terrain.height(from.x, from.z) + 0.09
   const maxTravel = 1.55
   const steps = Math.max(8, Math.ceil(distance(from, target) * maxTravel * 2.5))
+  const groundContact = 0.04, treeHeight = 9
+
+  function finish(air, contactStep) {
+    const rightX = Math.cos(direction), rightZ = Math.sin(direction)
+    const drift = (air.end.x - from.x) * rightX + (air.end.z - from.z) * rightZ
+    if (Math.abs(drift) < 1e-8) return air
+    const bend = { x: drift * rightX, z: drift * rightZ }
+    // Preserve scored contact. Use the same collision grid and keep the
+    // straight path if curving it would pass through terrain or a tree.
+    for (let i = 1; i < contactStep; i++) {
+      const p = carryPoint(from, air.end, i / contactStep, bend)
+      const clearance = arcHeight(launch, peak, (i / steps) * maxTravel) - terrain.surface(p.x, p.z)
+      if (clearance <= groundContact || (clearance < treeHeight && strikesTree(hole, from, p))) return air
+    }
+    air.bend = bend
+    return air
+  }
+
   for (let i = 1; i <= steps; i++) {
     const travel = (i / steps) * maxTravel
     const end = interpolate(from, target, travel)
@@ -125,10 +154,12 @@ function traceCarry(hole, terrain, from, target, peak) {
       const previous = ((i - 1) / steps) * maxTravel
       const point = interpolate(from, target, previous)
       if (terrain.surface(point.x, point.z) === 0)
-        return { end: point, launch, peak, travel: previous, wall: true }
+        return finish({ end: point, launch, peak, travel: previous, wall: true }, i - 1)
     }
-    if (clearance <= 0.04 || i === steps) return { end, launch, peak, travel, tree: false }
-    if (clearance < 9 && strikesTree(hole, from, end)) return { end, launch, peak, travel, tree: true }
+    if (clearance <= groundContact || i === steps)
+      return finish({ end, launch, peak, travel, tree: false }, i)
+    if (clearance < treeHeight && strikesTree(hole, from, end))
+      return finish({ end, launch, peak, travel, tree: true }, i)
   }
 }
 // The server sends one timed path. The two clients can join it at different
@@ -256,7 +287,7 @@ export function takeShot(course, r, input) {
   const rollDirection = { x: (target.x - from.x) / travel, z: (target.z - from.z) / travel }
   const air = putt
     ? null
-    : traceCarry(h, terrain, from, interpolate(from, target, 0.91), length * clubs[club].loft)
+    : traceCarry(h, terrain, from, interpolate(from, target, 0.91), length * clubs[club].loft, direction)
   const landing = air?.end ?? from
   const result = air?.tree
     ? { to: landing, tree: true }
