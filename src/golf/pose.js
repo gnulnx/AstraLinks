@@ -1,6 +1,7 @@
 import { CatmullRomCurve3, MathUtils, Quaternion } from 'three'
 import { V, clamp } from './geometry.js'
-import { STRIKE_MS, swingTiming } from './swing.js'
+import { nominalCarry, sampleShot } from './round.js'
+import { CHASE_CARRY, playbackFraction, STRIKE_MS, swingTiming } from './swing.js'
 
 const { smoothstep: ease } = MathUtils
 const X = V(1, 0, 0),
@@ -56,16 +57,46 @@ const through = path([
   [-0.82, 0.967, -0.496],
 ])
 const amplitude = (power) => 0.105 + 0.895 * Math.sqrt(power)
+const loftedFollow = (t) => 1 - (1 - t) ** 2.55
+const followThroughGains = new WeakMap()
+const clearanceFrames = [1000 / 60, 50, 85, 120]
 
-export function strokePhase(now, swing, shot, elapsed, club) {
+function followThroughGain(shot, club, finish, duration) {
+  const cached = followThroughGains.get(shot)
+  if (cached !== undefined) return cached
+  const spec = clubsAtAddress[club]
+  const address = shot.address ?? shot.aim
+  const dx = Math.sin(address), dz = -Math.cos(address)
+  let gain = 1
+  // Use some of the gap at address and budget the head's advance against
+  // the ball early in the follow-through. Resolve this once per shot.
+  for (const ms of clearanceFrames) {
+    const phase = finish * loftedFollow(ms / duration)
+    const { clubRotation, grip } = golfPose(club, phase)
+    const head = spec.head.clone().sub(spec.grip).applyQuaternion(clubRotation).add(grip)
+    const clubTravel = spec.head.z - head.z
+    const ball = sampleShot(shot, playbackFraction(shot, ms))
+    const ballTravel = (ball.x - shot.from.x) * dx + (ball.z - shot.from.z) * dz
+    if (clubTravel > 0 && Number.isFinite(ballTravel)) {
+      gain = Math.min(gain, clamp((ballTravel + 0.014) / clubTravel, 0, 1))
+    }
+  }
+  followThroughGains.set(shot, gain)
+  return gain
+}
+
+export function strokePhase(now, swing, shot, elapsed, club, replay = false) {
   const spec = clubsAtAddress[club],
     putt = club === 5
   if (shot) {
     const power = amplitude(shot.power ?? 1)
     const duration = putt ? 355 : 280 + spec.finish * 245
     const t = clamp(elapsed / duration, 0, 1)
-    const follow = putt ? Math.sin((t * Math.PI) / 2) : 1 - (1 - t) ** 2.55
-    return power * (putt ? 1 : spec.finish) * (follow - 0.035 * ease(elapsed, duration, duration + 350))
+    const follow = putt ? Math.sin((t * Math.PI) / 2) : loftedFollow(t)
+    const finish = power * (putt ? 1 : spec.finish)
+    const phase = finish * (follow - 0.035 * ease(elapsed, duration, duration + 350))
+    if (replay || putt || shot.water || nominalCarry(shot) >= CHASE_CARRY) return phase
+    return phase * followThroughGain(shot, club, finish, duration)
   }
   if (!swing) return 0
   const scale = putt ? 1 : spec.coil
