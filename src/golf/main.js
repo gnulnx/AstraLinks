@@ -573,8 +573,8 @@ function showCard() {
               nextHole(course, round)
               if (ranked) {
                 round.wind = ranked.winds[round.hole]
-                lastRankedSaveOk = saveRanked(ranked)
-                syncRankedCheckpoints(course, ranked).catch(() => {})
+                lastRankedSaveOk = saveRanked(ranked, { expectedTicket: ranked.ticket })
+                if (round.stage !== 'finished') syncRankedCheckpoints(course, ranked).catch(() => {})
               }
               if (isSoloRound()) {
                 round.winds[round.hole] ??= round.wind
@@ -931,7 +931,7 @@ function strike(input, now, commitment = null) {
   if (shot) {
     if (ranked) {
       ranked.shots.push(input)
-      lastRankedSaveOk = saveRanked(ranked)
+      lastRankedSaveOk = saveRanked(ranked, { expectedTicket: ranked.ticket })
       // H1: Checkpoint completed holes immediately, decoupled from scorecard leaderboard UI.
       if (round.stage === 'card') syncRankedCheckpoints(course, ranked).catch(() => {})
     } else if (isSoloRound()) saveSolo(course, round)
@@ -991,9 +991,10 @@ function exitText() {
     if (!ranked.shots?.length) {
       return 'No strokes recorded yet. You can resume this ranked round or start a new one from the clubhouse.'
     }
-    const localSaved = saveRanked(ranked)
+    const localSaved = saveRanked(ranked, { expectedTicket: ranked.ticket })
     lastRankedSaveOk = localSaved
     const acked = ranked.ackedHoles || 0
+    const warnSuffix = ranked.storageWarning ? ' ' + ranked.storageWarning : ''
     if (localSaved && acked > 0) {
       return (
         'Your ranked round is saved on this device and ' +
@@ -1001,14 +1002,16 @@ function exitText() {
         (acked === 1 ? ' completed hole is' : ' completed holes are') +
         ' saved on the server. Resume from the clubhouse or leaderboard to finish all ' +
         course.holes.length +
-        ' holes and post your total.'
+        ' holes and post your total.' +
+        warnSuffix
       )
     }
     if (localSaved) {
       return (
         'Your ranked round is saved on this device (completed holes save to the server as each hole finishes). Resume from the clubhouse or leaderboard to finish all ' +
         course.holes.length +
-        ' holes and post your total.'
+        ' holes and post your total.' +
+        warnSuffix
       )
     }
     if (acked > 0) {
@@ -1016,10 +1019,14 @@ function exitText() {
         'This browser couldn’t save locally, but ' +
         acked +
         (acked === 1 ? ' completed hole is' : ' completed holes are') +
-        ' saved on the server. Leaving may lose unsubmitted shots on the current hole.'
+        ' saved on the server. Leaving may lose unsubmitted shots on the current hole.' +
+        warnSuffix
       )
     }
-    return 'This browser couldn’t save locally and no completed holes have synced to the server yet. Leaving will lose your current shots.'
+    return (
+      'This browser couldn’t save locally and no completed holes have synced to the server yet. Leaving will lose your current shots.' +
+      warnSuffix
+    )
   }
   if (course.practice) return 'Practice holes aren’t saved. You can restart this hole from Practice at any time.'
   if (isSoloRound() && !round.turn && savedSolo())
@@ -1071,6 +1078,7 @@ function startSolo(game, previous) {
   }
   loadedHole = -1
   sync()
+  if (ranked?.storageWarning) $('lastShot').textContent = ranked.storageWarning
 }
 $('left').onclick = () => aimChange(-1)
 $('right').onclick = () => aimChange(1)

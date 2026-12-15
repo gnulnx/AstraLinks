@@ -6,6 +6,7 @@ import {
   savedRanked,
   saveRanked,
   clearRanked,
+  replayRankedProgress,
   reconcileRankedResume,
   extractCompletedHoles,
   formatHoleProgress,
@@ -15,11 +16,18 @@ const $ = (id) => document.getElementById(id)
 const official = new Map([['daily', dailyHole().course], ...rankedCourses])
 const key = 'astralinks.player'
 let diagnostics = null
-// H11: Retain usable in-memory credential when localStorage persistence fails.
+// H11: Retain usable in-memory credential when localStorage persistence fails,
+// taking precedence over any readable stale token left in quota-exhausted storage.
 let memoryToken = null
+let memoryTokenOverridesStorage = false
 
 export function setRankingsDiagnostics(diag) {
   diagnostics = diag
+}
+
+export function resetTokenMemory() {
+  memoryToken = null
+  memoryTokenOverridesStorage = false
 }
 
 export class ApiError extends Error {
@@ -46,6 +54,8 @@ function classifyError(status, code) {
 }
 
 export function readPlayerToken(explicitStorage) {
+  // H11: Unpersisted replacement credential in memory takes precedence over stale readable storage.
+  if (memoryTokenOverridesStorage && memoryToken) return memoryToken
   try {
     const stored = safeStorage(explicitStorage)?.getItem(key)
     if (stored) {
@@ -60,28 +70,63 @@ export function writePlayerToken(token, explicitStorage) {
   memoryToken = token || null
   try {
     const storage = safeStorage(explicitStorage)
-    if (!storage) return false
+    if (!storage) {
+      memoryTokenOverridesStorage = Boolean(memoryToken)
+      return false
+    }
     if (token) storage.setItem(key, token)
     else storage.removeItem(key)
+    memoryTokenOverridesStorage = false
     return true
   } catch {
+    memoryTokenOverridesStorage = Boolean(memoryToken)
     return false
   }
 }
 
-// H8: Endpoint-specific success schema validators so malformed 200 payloads (e.g. {})
-// never trigger false expiration or clear recovery data.
-export function isValidStartGame(course, game) {
-  return Boolean(
-    course &&
-      game &&
-      typeof game === 'object' &&
-      typeof game.ticket === 'string' &&
-      game.ticket.length > 0 &&
-      Array.isArray(game.winds) &&
-      game.winds.length === course.holes.length &&
-      (game.shots === undefined || Array.isArray(game.shots)),
-  )
+// H8: Strict endpoint-specific success schema validators so malformed or inconsistent
+// 200 payloads never trigger false expiration, corrupt ack counts, or clear recovery data.
+export function isValidStartGame(course, game, expectedCourseId = null) {
+  if (
+    !course ||
+    !game ||
+    typeof game !== 'object' ||
+    typeof game.ticket !== 'string' ||
+    game.ticket.length === 0 ||
+    !Array.isArray(game.winds) ||
+    game.winds.length !== course.holes.length
+  ) {
+    return false
+  }
+  if (expectedCourseId && game.id !== expectedCourseId) return false
+  for (const w of game.winds) {
+    if (!w || !Number.isFinite(w.heading) || !Number.isFinite(w.mph) || w.mph < 0 || w.mph > 40) {
+      return false
+    }
+  }
+  if (game.completedHoles !== undefined) {
+    if (
+      !Number.isInteger(game.completedHoles) ||
+      game.completedHoles < 0 ||
+      game.completedHoles > course.holes.length
+    ) {
+      return false
+    }
+  }
+  if (game.shots !== undefined) {
+    if (!Array.isArray(game.shots)) return false
+    const expectedCompleted = game.completedHoles ?? 0
+    if (expectedCompleted > 0 && game.shots.length < expectedCompleted) return false
+    if (game.shots.length > 0) {
+      const replayed = replayRankedProgress(course, game.winds, game.shots)
+      if (!replayed || replayed.completedHoleShots.length !== expectedCompleted) return false
+    } else if (expectedCompleted !== 0) {
+      return false
+    }
+  } else if (game.completedHoles && game.completedHoles > 0) {
+    return false
+  }
+  return true
 }
 
 export function isValidHoleCheckpoint(data, expectedIndex, expectedHoles) {
@@ -95,21 +140,27 @@ export function isValidHoleCheckpoint(data, expectedIndex, expectedHoles) {
       data.checkpoint.index === expectedIndex &&
       Number.isInteger(data.checkpoint.completedHoles) &&
       data.checkpoint.completedHoles >= expectedIndex + 1 &&
+      data.checkpoint.completedHoles <= expectedHoles &&
       data.checkpoint.holes === expectedHoles,
   )
 }
 
-export function isValidFinishResult(result) {
-  return Boolean(
-    result &&
-      typeof result === 'object' &&
-      typeof result.name === 'string' &&
-      result.name.length > 0 &&
-      Number.isInteger(result.rank) &&
-      result.rank >= 1 &&
-      Number.isInteger(result.score) &&
-      result.score >= 1,
-  )
+export function isValidFinishResult(result, { course = null, submittedScore = null, expectedPlayer = null } = {}) {
+  if (
+    !result ||
+    typeof result !== 'object' ||
+    typeof result.name !== 'string' ||
+    result.name.length === 0 ||
+    !Number.isInteger(result.rank) ||
+    result.rank < 1 ||
+    !Number.isInteger(result.score)
+  ) {
+    return false
+  }
+  if (expectedPlayer && result.name !== expectedPlayer) return false
+  const minScore = course ? course.holes.length : 1
+  const maxScore = Number.isInteger(submittedScore) ? submittedScore : course ? course.holes.length * 12 : 216
+  return result.score >= minScore && result.score <= maxScore
 }
 
 export function isValidAuthResponse(data) {
@@ -121,6 +172,16 @@ export function isValidAuthResponse(data) {
       typeof data.name === 'string' &&
       data.name.length > 0,
   )
+}
+
+// Pure helper for leaderboard no-active-round pruning (H8 & B5): ONLY strict `activeRound === null`
+// with a verified matching player identity authorizes clearing a pre-request captured save.
+export function pruneStaleBoardSave(courseId, boardData, preLocalSave, { storage } = {}) {
+  if (!preLocalSave || !boardData || boardData.activeRound !== null) return false
+  if (typeof boardData.name !== 'string' || !boardData.name) return false
+  if (preLocalSave.player && preLocalSave.player !== boardData.name) return false
+  clearRanked(courseId, { ticket: preLocalSave.ticket, storage })
+  return true
 }
 
 function malformedError(message = 'Unexpected server response. Your local progress is kept — please try again.') {
@@ -187,8 +248,8 @@ export function dailyShot(game, turn, input) {
 // newly completed holes arriving mid-flight, requiring validated acknowledgements, and guarding
 // local writes against stale ticket overwrites.
 export function syncRankedCheckpoints(course, game, { request = api, storage, isCurrent = () => true } = {}) {
-  if (!game || !course || game.id === 'daily' || !game.ticket) {
-    return Promise.resolve({ ackedHoles: 0, lastBoard: null })
+  if (!game || !course || game.id === 'daily' || !game.ticket || game._finished) {
+    return Promise.resolve({ ackedHoles: Number.isInteger(game?.ackedHoles) ? game.ackedHoles : 0, lastBoard: null })
   }
   if (game._syncing) return game._syncing
   const ticket = game.ticket
@@ -197,7 +258,7 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
   const task = (async () => {
     let lastBoard = null
     while (true) {
-      if (game.ticket !== ticket || !isCurrent()) break
+      if (game._finished || game.ticket !== ticket || !isCurrent()) break
       const completed = extractCompletedHoles(course, game.winds, game.shots)
       const acked = Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0
       if (acked >= completed.length) break
@@ -207,14 +268,16 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
         index,
         shots: completed[index],
       })
-      if (game.ticket !== ticket || !isCurrent()) break
+      if (game._finished || game.ticket !== ticket || !isCurrent()) break
       if (!isValidHoleCheckpoint(data, index, course.holes.length)) {
         throw malformedError('Unexpected checkpoint response. Your local progress is kept — please retry.')
       }
       lastBoard = data
-      const nextAcked = Math.max(acked + 1, data.checkpoint.completedHoles)
+      const nextAcked = Math.min(course.holes.length, Math.max(acked + 1, data.checkpoint.completedHoles))
       game.ackedHoles = nextAcked
-      saveRanked(game, { storage, expectedTicket: ticket })
+      // B4 & B5: Require an existing matching ticket in storage so a late checkpoint can
+      // never resurrect a finished/cleared save or overwrite a replacement round.
+      saveRanked(game, { storage, expectedTicket: ticket, requireExisting: true })
     }
     return { ackedHoles: Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0, lastBoard }
   })()
@@ -226,7 +289,8 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
 }
 
 // Pure testable finish helper (B4, B5, H8): coordinates pending checkpoints, validates finish
-// schema, and clears only the exact matching ticket on validated terminal response.
+// schema against expected player & plausible personal-best bounds, marks terminal state so
+// late checkpoints cannot resurrect cleared saves, and clears only the exact matching ticket.
 export async function submitRankedFinish(
   course,
   game,
@@ -243,16 +307,24 @@ export async function submitRankedFinish(
     shots: game.shots,
     score,
   })
-  if (!isValidFinishResult(result)) {
+  if (
+    !isValidFinishResult(result, {
+      course,
+      submittedScore: score,
+      expectedPlayer: game.player || null,
+    })
+  ) {
     throw malformedError('Unexpected finish response. Your local progress is kept — tap Retry to confirm.')
   }
+  game._finished = true
   if (isCurrent()) clearRanked(courseId, { ticket, storage })
   return result
 }
 
 // Pure testable resume helper (B2, B5, H8): captures pre-request local save identity, validates
-// response schema, preserves local saves on malformed/transient errors, and never attributes an
-// unrelated player's name to a server ticket.
+// response schema, revalidates live storage ticket immediately before launch so a stale
+// successful resume can never overwrite a replacement round, and never deletes another player's
+// save when player identity is unknown.
 export async function executeRankedResume(
   courseId,
   {
@@ -270,14 +342,23 @@ export async function executeRankedResume(
   try {
     game = await request(courseId + '/start', { resume: true })
   } catch (err) {
-    if (err instanceof ApiError && err.kind === 'expired' && preTicket) {
+    // B5: Only delete a pre-captured save on confirmed terminal expiration when identity is verified.
+    // Never delete a player-owned save when expectedPlayer is unknown.
+    const ownerVerified = preLocal && (!preLocal.player || (expectedPlayer && preLocal.player === expectedPlayer))
+    if (isCurrent() && err instanceof ApiError && err.kind === 'expired' && preTicket && ownerVerified) {
       clearRanked(courseId, { ticket: preTicket, storage })
     }
     throw err
   }
   if (!isCurrent()) return null
-  if (!isValidStartGame(route, game)) {
+  if (!isValidStartGame(route, game, courseId)) {
     throw malformedError()
+  }
+  // B5: Revalidate current storage right before launch — if a replacement round B was saved
+  // while this resume request was in flight, abort launching obsolete round A.
+  const liveLocal = savedRanked(courseId, { storage })
+  if (liveLocal && liveLocal.ticket !== game.ticket) {
+    return null
   }
   const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
   const restored = reconcileRankedResume(route, game, matchingLocal)
@@ -427,7 +508,7 @@ export function rankings(menu, start, practice) {
         : '')
   }
 
-  async function open(courseId, direct = false, selected = '') {
+  async function open(courseId, direct = false, selected = '', notice = '') {
     intro = direct
     confirmingDiscard = false
     const version = ++revision
@@ -480,12 +561,11 @@ export function rankings(menu, start, practice) {
       if (capturedCourseId !== 'daily' && data.name) {
         if (data.activeRound) {
           resumableInfo = buildResumableInfo(capturedCourseId, data.activeRound, data.name)
+        } else if (selected === '' && data.activeRound === null) {
+          // H8 & B5: ONLY strict activeRound === null with matching player prunes pre-request save.
+          pruneStaleBoardSave(capturedCourseId, data, preLocalSave)
+          resumableInfo = null
         } else if (selected === '') {
-          // Confirmed server has no active round for this course; prune ONLY the exact
-          // pre-request save for this player (never a newer ticket saved while in flight).
-          if (preLocalSave && (!preLocalSave.player || preLocalSave.player === data.name)) {
-            clearRanked(capturedCourseId, { ticket: preLocalSave.ticket })
-          }
           resumableInfo = null
         }
       } else {
@@ -501,10 +581,12 @@ export function rankings(menu, start, practice) {
         $('boardInfo').textContent = 'Par ' + hole.par + '  /  Top 5  /  Best score per player'
       }
       $('rankEntry').hidden = false
-      status.textContent = resumableInfo
-        ? 'Active ranked round at ' + resumableInfo.label + '. Resume or start a new round.'
-        : ''
-      if (intro && data.name && !resumableInfo && dialog.open) await play(version, { resume: false })
+      status.textContent =
+        notice ||
+        (resumableInfo
+          ? 'Active ranked round at ' + resumableInfo.label + '. Resume or start a new round.'
+          : '')
+      if (intro && data.name && !resumableInfo && !notice && dialog.open) await play(version, { resume: false })
     } catch (err) {
       if (version === revision) status.textContent = err.message
     }
@@ -569,15 +651,14 @@ export function rankings(menu, start, practice) {
     busy(true)
     try {
       const data = await api('recover', { code: code.value })
-      if (!isValidAuthResponse(data)) throw malformedError('Recovery response was invalid.')
-      // H11 & B5: Keep usable in-memory credential if storage write fails, never blanket-clear saves.
-      const persisted = writePlayerToken(data.token)
+      // H11 & B5: Check revision BEFORE mutating credentials so delayed responses cannot clobber newer auth.
       if (version !== revision) return
-      await open(capturedCourseId, capturedIntro)
-      if (!persisted && version === revision) {
-        status.textContent =
-          'Signed in for this tab, but browser storage is blocked. Use Get recovery code before closing this tab.'
-      }
+      if (!isValidAuthResponse(data)) throw malformedError('Recovery response was invalid.')
+      const persisted = writePlayerToken(data.token)
+      const warning = persisted
+        ? ''
+        : 'Signed in for this tab, but browser storage is blocked. Select Get recovery code before closing this tab.'
+      await open(capturedCourseId, capturedIntro, '', warning)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
@@ -611,7 +692,7 @@ export function rankings(menu, start, practice) {
     const capturedCourseId = id
     const capturedPlayer = playerName
     const preLocal =
-      resume && capturedCourseId !== 'daily'
+      capturedCourseId !== 'daily'
         ? savedRanked(capturedCourseId, { player: capturedPlayer })
         : null
     const preTicket = preLocal?.ticket || null
@@ -620,17 +701,21 @@ export function rankings(menu, start, practice) {
       if (needsNickname) {
         const name = $('handle').value.trim()
         const player = await api('players', { name })
-        if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
-        // H11: Retain usable in-memory token even if storage fails; warn player clearly.
-        const persisted = writePlayerToken(player.token)
-        if (!persisted) {
-          persistWarning =
-            'Browser storage is blocked; save a recovery code on the leaderboard before closing this tab.'
-        }
+        // H11 & B5: Check navigation revision BEFORE mutating credentials.
         if (version !== revision || id !== capturedCourseId) return
+        if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
+        const persisted = writePlayerToken(player.token)
         playerName = player.name
         needsNickname = false
         render({ ...player, date, rows: [] }, official.get(capturedCourseId), intro)
+        if (!persisted) {
+          // H11: Pause on the board with Get recovery code visible so the player can back up
+          // their unpersisted credential before teeing off (clicking Start again proceeds).
+          persistWarning =
+            'Signed in for this tab, but browser storage is blocked. Select Get recovery code to save access, or click Start again to continue.'
+          status.textContent = persistWarning
+          return
+        }
       }
       const route = official.get(capturedCourseId)
       const payload =
@@ -643,13 +728,16 @@ export function rankings(menu, start, practice) {
               : {}
       const game = await api(capturedCourseId + '/start', payload)
       if (version !== revision || id !== capturedCourseId || !dialog.open) return
-      if (!isValidStartGame(route, game)) throw malformedError()
+      if (!isValidStartGame(route, game, capturedCourseId)) throw malformedError()
       if (capturedCourseId === 'daily') {
         dialog.close()
         start({ ...game, shots: [] })
         return
       }
       if (resume) {
+        // B5: Revalidate live storage ticket right before launching resumed round.
+        const liveLocal = savedRanked(capturedCourseId)
+        if (liveLocal && liveLocal.ticket !== game.ticket) return
         const matchingLocal = preLocal && preLocal.ticket === game.ticket ? preLocal : null
         const restored = reconcileRankedResume(route, game, matchingLocal)
         if (!restored) {
@@ -662,10 +750,16 @@ export function rankings(menu, start, practice) {
           round: restored.round,
         }
         start(resumedGame)
-        if (resumedGame.shots.length) syncRankedCheckpoints(route, resumedGame).catch(() => {})
+        // B4: Do not spawn background checkpoint sync if resumed round is already on final finish card.
+        if (resumedGame.shots.length && resumedGame.round.stage !== 'finished') {
+          syncRankedCheckpoints(route, resumedGame).catch(() => {})
+        }
         return
       }
       if (discardTicket) clearRanked(capturedCourseId, { ticket: discardTicket })
+      else if (preLocal && (!preLocal.player || preLocal.player === playerName)) {
+        clearRanked(capturedCourseId, { ticket: preLocal.ticket })
+      }
       dialog.close()
       start({
         ...game,
@@ -673,7 +767,9 @@ export function rankings(menu, start, practice) {
         shots: [],
         holeStart: 0,
         ackedHoles: 0,
-        ...(persistWarning ? { storageWarning: persistWarning } : {}),
+        ...(memoryTokenOverridesStorage
+          ? { storageWarning: 'Browser storage is blocked; get a recovery code on Leaderboard before closing this tab.' }
+          : {}),
       })
     } catch (err) {
       if (version !== revision || id !== capturedCourseId) return
@@ -688,7 +784,8 @@ export function rankings(menu, start, practice) {
         return
       }
       if (resume && err instanceof ApiError && err.kind === 'expired') {
-        if (preTicket) clearRanked(capturedCourseId, { ticket: preTicket })
+        const ownerVerified = preLocal && (!preLocal.player || (capturedPlayer && preLocal.player === capturedPlayer))
+        if (preTicket && ownerVerified) clearRanked(capturedCourseId, { ticket: preTicket })
         applyResumableUI(null, err.message)
         return
       }
@@ -705,7 +802,11 @@ export function rankings(menu, start, practice) {
     })
     if (!result || !isCurrent()) return false
     start(result.game)
-    if (result.game.shots.length) syncRankedCheckpoints(result.course, result.game).catch(() => {})
+    // B4: Skip background checkpoint sync when resuming straight into a finished scorecard;
+    // submitRankedFinish atomically backfills all holes on the server.
+    if (result.game.shots.length && result.game.round.stage !== 'finished') {
+      syncRankedCheckpoints(result.course, result.game).catch(() => {})
+    }
     return true
   }
 

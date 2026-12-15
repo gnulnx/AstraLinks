@@ -253,13 +253,18 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
   return valid[0] || null
 }
 
-export function saveRanked(ranked, { storage, now = Date.now(), expectedTicket = null } = {}) {
+export function saveRanked(
+  ranked,
+  { storage, now = Date.now(), expectedTicket = ranked?.ticket ?? null, requireExisting = false } = {},
+) {
   if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
   if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
   if (!Array.isArray(ranked.shots) || !ranked.shots.length) return false
   const map = readRankedMap(storage)
   const existing = map[ranked.id]
-  // B5: Async callers pass expectedTicket so a stale response can never overwrite a replacement round.
+  // B4: Checkpoint updates pass requireExisting: true so a late ack can never resurrect a cleared save.
+  if (requireExisting && (!existing || existing.ticket !== expectedTicket)) return false
+  // B5: Ownership check defaults to ranked.ticket so an obsolete round can never overwrite a replacement save.
   if (expectedTicket && existing && existing.ticket !== expectedTicket) return false
   let shots = ranked.shots.map(cleanShot)
   let ackedHoles = Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0

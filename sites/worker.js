@@ -186,7 +186,7 @@ export async function rankings(request, db, route) {
       rows,
       date: daily?.date,
       active: Boolean(active),
-      ...(activeRound ? { activeRound } : {}),
+      ...(!daily && player ? { activeRound: activeRound || null } : {}),
     })
   }
   if (action === 'start') {

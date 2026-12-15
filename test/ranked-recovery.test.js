@@ -23,6 +23,8 @@ import {
   executeRankedResume,
   writePlayerToken,
   readPlayerToken,
+  resetTokenMemory,
+  pruneStaleBoardSave,
 } from '../src/golf/rankings.js'
 
 function memoryStorage() {
@@ -150,7 +152,7 @@ async function runBackendContract(label, createClient) {
   test(label + ': enforces checkpoints, replacement protection, finish consistency, and concurrency', async (t) => {
     const api = await createClient(t)
     const { token } = await api('players', { name: 'ContractUser' }, '', 201)
-    assert.equal((await api('stock', undefined, token)).activeRound, undefined)
+    assert.equal((await api('stock', undefined, token)).activeRound, null)
 
     // 1. Start active round
     const first = await api('stock/start', {}, token)
@@ -231,9 +233,9 @@ async function runBackendContract(label, createClient) {
     // Post-finish /finish with conflicting shots is rejected with 409
     await api('stock/finish', { ticket: resumed.ticket, shots: tamperedShots, score: 108 }, token, 409)
 
-    // 8. Post-finish invariants: no activeRound, resume returns 409 expired,
+    // 8. Post-finish invariants: activeRound === null, resume returns 409 expired,
     // matching hole replay is idempotent 200, conflicting hole is rejected 409 finished
-    assert.equal((await api('stock', undefined, token)).activeRound, undefined)
+    assert.equal((await api('stock', undefined, token)).activeRound, null)
     const expiredResume = await api('stock/start', { resume: true }, token, 409)
     assert.equal(expiredResume.code, 'expired')
 
@@ -479,9 +481,26 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   const resumedCheck = await workerRequest('stock/start', { resume: true })
   assert.equal(resumedCheck.completedHoles, 9)
 
-  // H8: Malformed HTTP 200 `{}` on finish must NOT clear local save
+  // H8: Malformed HTTP 200 `{}` AND inconsistent finish (wrong player / impossible score 999)
+  // must NOT clear local save
   await assert.rejects(
     () => submitRankedFinish(course, game, 108, { request: async () => ({}), storage }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  await assert.rejects(
+    () =>
+      submitRankedFinish(course, game, 108, {
+        request: async () => ({ name: 'SomeoneElse', rank: 1, score: 999 }),
+        storage,
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  await assert.rejects(
+    () =>
+      submitRankedFinish(course, game, 108, {
+        request: async () => ({ name: 'QueueTester', rank: 1, score: 999 }),
+        storage,
+      }),
     (err) => err instanceof ApiError && err.code === 'malformed',
   )
   assert.equal(savedRanked('stock', { storage })?.ticket, game.ticket)
@@ -490,6 +509,43 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   const finishRes = await submitRankedFinish(course, game, 108, { request: workerRequest, storage })
   assert.equal(finishRes.score, 108)
   assert.equal(savedRanked('stock', { storage }), null)
+
+  // B4 Review 3: Restored completed 9-hole round finishes & clears save -> delayed checkpoint
+  // resolving afterward MUST NOT resurrect the cleared finished save!
+  const startedFinRace = await workerRequest('stock/start', {})
+  const finRaceGame = {
+    ...startedFinRace,
+    player: 'QueueTester',
+    shots: Array(9 * 12).fill(bump),
+    ackedHoles: 0,
+  }
+  saveRanked(finRaceGame, { storage })
+  let releaseDelayedHole
+  const delayedCheckpoint = syncRankedCheckpoints(course, finRaceGame, {
+    storage,
+    request: () =>
+      new Promise((resolve) => {
+        releaseDelayedHole = () =>
+          resolve({
+            rows: [],
+            counts: Array(13).fill(0),
+            checkpoint: { index: 0, completedHoles: 9, holes: 9, acknowledged: true },
+          })
+      }),
+  })
+  // Simulate finish succeeding while the delayed checkpoint is in flight
+  const directFinish = await workerRequest('stock/finish', {
+    ticket: finRaceGame.ticket,
+    shots: finRaceGame.shots,
+    score: 108,
+  })
+  assert.equal(directFinish.score, 108)
+  finRaceGame._finished = true
+  clearRanked('stock', { ticket: finRaceGame.ticket, storage })
+  assert.equal(savedRanked('stock', { storage }), null)
+  releaseDelayedHole()
+  await delayedCheckpoint
+  assert.equal(savedRanked('stock', { storage }), null, 'late checkpoint must never resurrect cleared finished save')
 
   // B4: In-flight hole completion drains newly completed holes before resolving
   const started2 = await workerRequest('stock/start', {})
@@ -510,15 +566,28 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   await drainPromise
   assert.equal(game2.ackedHoles, 2)
 
-  // B4: Malformed checkpoint response `{}` must NOT advance ackedHoles
+  // H8: Malformed `{}` AND out-of-bounds checkpoint (`completedHoles: 99` on 9-hole course)
+  // must reject without advancing `ackedHoles`
   game2.shots.push(...Array(12).fill(bump))
   await assert.rejects(
     () => syncRankedCheckpoints(course, game2, { request: async () => ({}), storage }),
     (err) => err instanceof ApiError && err.code === 'malformed',
   )
+  await assert.rejects(
+    () =>
+      syncRankedCheckpoints(course, game2, {
+        request: async () => ({
+          rows: [],
+          counts: Array(13).fill(0),
+          checkpoint: { index: 2, completedHoles: 99, holes: 9, acknowledged: true },
+        }),
+        storage,
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
   assert.equal(game2.ackedHoles, 2)
 
-  // B5 Sequence 1: Stale checkpoint A resolving AFTER replacement B is saved must NEVER overwrite B
+  // B5 Sequence 1: Stale checkpoint A resolving AFTER explicit replacement B is saved must NEVER overwrite B
   const gameA = {
     id: 'stock',
     ticket: 'ticket-A',
@@ -535,12 +604,14 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
     shots: [bump, bump],
     ackedHoles: 0,
   }
+  clearRanked('stock', { storage })
   saveRanked(gameA, { storage })
   let resolveCheckpointA
   const syncA = syncRankedCheckpoints(course, gameA, {
     storage,
     request: () => new Promise((r) => { resolveCheckpointA = r }),
   })
+  clearRanked('stock', { ticket: 'ticket-A', storage })
   saveRanked(gameB, { storage })
   resolveCheckpointA({
     rows: [],
@@ -550,41 +621,108 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   await syncA
   assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
 
+  // B5 Review 3 exact sequence: Delayed SUCCESSFUL resume for A after replacement B is saved
+  // MUST NOT launch A, and a subsequent shot save in obsolete A MUST NOT overwrite B!
+  clearRanked('stock', { storage })
+  saveRanked(gameA, { storage })
+  let resolveResumeA
+  const delayedResumeA = executeRankedResume('stock', {
+    storage,
+    expectedPlayer: 'QueueTester',
+    request: () => new Promise((r) => { resolveResumeA = r }),
+  })
+  clearRanked('stock', { ticket: 'ticket-A', storage })
+  saveRanked(gameB, { storage })
+  resolveResumeA({
+    id: 'stock',
+    ticket: 'ticket-A',
+    winds: started2.winds,
+    completedHoles: 1,
+    shots: Array(12).fill(bump),
+  })
+  const resumedObsolete = await delayedResumeA
+  assert.equal(resumedObsolete, null, 'stale successful resume A must abort when B replaced it in storage')
+  assert.equal(saveRanked({ ...gameA, shots: [...gameA.shots, bump] }, { storage }), false)
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+  assert.equal(savedRanked('stock', { storage })?.shots.length, 2)
+
   // B5 Monotonicity: older same-ticket save with fewer shots cannot regress newer 4-shot save
   saveRanked({ ...gameB, shots: [bump, bump, bump, bump] }, { storage })
   saveRanked({ ...gameB, shots: [bump] }, { storage })
   assert.equal(savedRanked('stock', { storage })?.shots.length, 4)
 
-  // B5 Sequence 2 & 3 + H8: Resume with stale expiration or malformed 200 preserves replacement B
+  // B5 Sequence 2 & 3: Stale expiration for A preserves B; unknown expectedPlayer NEVER deletes player-owned save
   let rejectResumeA
+  clearRanked('stock', { storage })
   saveRanked(gameA, { storage })
   const resumeA = executeRankedResume('stock', {
     storage,
     expectedPlayer: 'QueueTester',
     request: () => new Promise((_, rej) => { rejectResumeA = rej }),
   })
+  clearRanked('stock', { ticket: 'ticket-A', storage })
   saveRanked(gameB, { storage })
   rejectResumeA(new ApiError('Expired', { kind: 'expired', status: 409, code: 'expired' }))
   await assert.rejects(() => resumeA, (err) => err.kind === 'expired')
   assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
 
-  // H8: Resume receiving HTTP 200 `{}` preserves local save B
+  // Unknown authenticated identity (expectedPlayer: null) must NOT delete QueueTester's local save on 409 expired
+  await assert.rejects(
+    () =>
+      executeRankedResume('stock', {
+        storage,
+        expectedPlayer: null,
+        request: async () => {
+          throw new ApiError('Expired', { kind: 'expired', status: 409, code: 'expired' })
+        },
+      }),
+    (err) => err.kind === 'expired',
+  )
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+
+  // H8: Resume returning `{}` OR mismatched course `back` + `completedHoles: 42` with no shots preserves B
   await assert.rejects(
     () => executeRankedResume('stock', { storage, request: async () => ({}) }),
     (err) => err instanceof ApiError && err.code === 'malformed',
   )
+  await assert.rejects(
+    () =>
+      executeRankedResume('stock', {
+        storage,
+        request: async () => ({
+          id: 'back',
+          ticket: 'ticket-B',
+          winds: started2.winds,
+          completedHoles: 42,
+          shots: [],
+        }),
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
   assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
 
-  // H11: Blocked storage retains usable in-memory token without wiping existing saves
-  const throwingStorage = {
-    getItem: () => null,
+  // H8: Leaderboard with `activeRound: false` (not strict `null`) MUST NOT prune local save B
+  const preB = savedRanked('stock', { storage })
+  assert.equal(pruneStaleBoardSave('stock', { name: 'QueueTester', activeRound: false }, preB, { storage }), false)
+  assert.equal(pruneStaleBoardSave('stock', { name: 'QueueTester' }, preB, { storage }), false)
+  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+  assert.equal(pruneStaleBoardSave('stock', { name: 'QueueTester', activeRound: null }, preB, { storage }), true)
+  assert.equal(savedRanked('stock', { storage }), null)
+
+  // H11 Review 3: Quota-exhausted storage that RETURNS stale token A on getItem while THROWING on setItem
+  // must keep the replacement credential B active in memory (taking precedence over stale A)!
+  resetTokenMemory()
+  const staleTokenA = 'a'.repeat(64)
+  const freshTokenB = 'b'.repeat(64)
+  const quotaStorage = {
+    getItem: () => staleTokenA,
     setItem: () => {
       throw new DOMException('Quota exceeded', 'QuotaExceededError')
     },
     removeItem: () => {},
   }
-  const freshToken = 'f'.repeat(64)
-  assert.equal(writePlayerToken(freshToken, throwingStorage), false)
-  assert.equal(readPlayerToken(throwingStorage), freshToken)
-  assert.equal(savedRanked('stock', { storage })?.ticket, 'ticket-B')
+  assert.equal(readPlayerToken(quotaStorage), staleTokenA)
+  assert.equal(writePlayerToken(freshTokenB, quotaStorage), false)
+  assert.equal(readPlayerToken(quotaStorage), freshTokenB, 'in-memory replacement B must override stale readable A')
+  resetTokenMemory()
 })

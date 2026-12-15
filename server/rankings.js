@@ -246,7 +246,7 @@ export function rankings(directory, clock = Date.now) {
       name: player?.name,
       date: daily?.date,
       active: Boolean(active),
-      ...(activeRound ? { activeRound } : {}),
+      ...(!daily && player ? { activeRound: activeRound || null } : {}),
     })
   })
   router.post('/:id/start', (req, res) => {
