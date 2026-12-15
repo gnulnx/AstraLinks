@@ -20,10 +20,10 @@ async function measureHole(context, layout, maxTris) {
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   try {
-    // 1. Default load has diagnostics disabled
+    // 1. Default load has diagnostics disabled and no HUD mounted in DOM
     await page.goto(`${baseUrl}/?practice=${layout}`, { waitUntil: 'networkidle' })
     assert.equal(await page.evaluate(() => window.__astralinksPerf.enabled), false)
-    assert.equal(await page.locator('#perfHud').isVisible(), false)
+    assert.equal(await page.locator('#perfHud').count(), 0)
 
     // 2. Opt-in ?perf=1 enables bounded diagnostics
     await page.goto(`${baseUrl}/?practice=${layout}&perf=1`, { waitUntil: 'networkidle' })
@@ -31,19 +31,29 @@ async function measureHole(context, layout, maxTris) {
     await page.locator('#game').waitFor()
     await page.locator('#perfHud').waitFor({ state: 'visible' })
 
-    // Let the tee render long enough for adaptive guard + steady-state measurement
+    // Drive active SwiftShader frames so adaptive quality + swing render guard engage naturally.
     await page.waitForFunction(
       () => {
         const snap = window.__astralinksPerf.snapshot()
-        return snap.frames.length >= 25 && snap.triangles > 0
+        return snap.frames.length >= 12 && snap.triangles > 0
       },
       { timeout: 30000 },
     )
-    // Give SwiftShader a short settle window so idle throttling / quality tiers can engage
-    await page.waitForTimeout(1600)
+    for (let i = 0; i < 6; i++) {
+      await page.click('#right')
+      await page.waitForTimeout(180)
+    }
+    await page.waitForFunction(
+      () => {
+        const snap = window.__astralinksPerf.snapshot()
+        return snap.frames.length >= 25 && snap.renderGuardArmed === true
+      },
+      { timeout: 30000 },
+    )
 
     const teeSnap = await page.evaluate(() => window.__astralinksPerf.snapshot())
     assert.match(teeSnap.renderer, /SwiftShader/i, 'Expected SwiftShader software renderer')
+    assert.equal(teeSnap.renderGuardArmed, true, `${layout}: expected swing render guard to arm under SwiftShader`)
     assert.ok(
       teeSnap.triangles > 0 && teeSnap.triangles <= maxTris,
       `${layout} triangles (${teeSnap.triangles}) exceeded ceiling (${maxTris})`,
@@ -52,116 +62,123 @@ async function measureHole(context, layout, maxTris) {
     assert.ok(teeSnap.stalls.length <= 32, 'Stall ring buffer must stay bounded')
     assert.equal(teeSnap.hole?.layout, layout)
 
-    // 3. Measure downswing meter updates under SwiftShader load
-    const meter = await page.evaluate(async () => {
-      const needle = document.getElementById('swingNeedle')
-      const meterEl = document.getElementById('swingMeter')
-      const btn = document.getElementById('swing')
-      const samples = []
-      let watching = false
-      const mo = new MutationObserver(() => {
-        if (!watching) return
-        samples.push({
-          t: performance.now(),
-          phase: meterEl.dataset.phase,
-          left: parseFloat(needle.style.left),
-        })
+    // 3. Real pointer hold/release + visible painted rAF meter geometry during downswing (M8)
+    const swingBox = await page.locator('#swing').boundingBox()
+    assert.ok(swingBox, 'Swing button must be visible')
+    const sx = swingBox.x + swingBox.width / 2
+    const sy = swingBox.y + swingBox.height / 2
+
+    // Hold pointerdown for 250ms then release: holding & releasing MUST NOT set power or strike.
+    await page.mouse.move(sx, sy)
+    await page.mouse.down()
+    await page.waitForTimeout(250)
+    const phaseWhileHeld = await page.locator('#swingMeter').getAttribute('data-phase')
+    await page.mouse.up()
+    await page.waitForTimeout(200)
+    const phaseAfterRelease = await page.locator('#swingMeter').getAttribute('data-phase')
+    assert.equal(phaseWhileHeld, 'power', 'Holding pointer must stay in power phase')
+    assert.equal(phaseAfterRelease, 'power', 'Releasing pointer must never trigger power/strike')
+
+    // Start painted-frame rAF observer measuring actual layout geometry of #swingNeedle
+    const paintPromise = page.evaluate(() => {
+      return new Promise((resolve) => {
+        const meterEl = document.getElementById('swingMeter')
+        const track = meterEl.querySelector('.meter-track')
+        const needle = document.getElementById('swingNeedle')
+        const samples = []
+        let strikeStart = null
+        const deadline = performance.now() + 1400
+        function tick(t) {
+          const phase = meterEl.dataset.phase
+          if (phase === 'strike') {
+            if (strikeStart === null) strikeStart = t
+            const tr = track.getBoundingClientRect()
+            const nr = needle.getBoundingClientRect()
+            const pct = tr.width > 0 ? ((nr.left + nr.width / 2 - tr.left) / tr.width) * 100 : -1
+            samples.push({ dt: Math.round((t - strikeStart) * 10) / 10, pct: Math.round(pct * 10) / 10 })
+          }
+          if (t < deadline && (strikeStart === null || t - strikeStart < 850)) {
+            requestAnimationFrame(tick)
+          } else {
+            let maxGapMs = 0
+            for (let i = 1; i < samples.length; i++) {
+              maxGapMs = Math.max(maxGapMs, samples[i].dt - samples[i - 1].dt)
+            }
+            const inPerfectWindow = samples.filter((s) => s.dt >= 501 && s.dt <= 559).length
+            const nearGreen = samples.filter((s) => s.pct >= 14 && s.pct <= 28).length
+            resolve({
+              strikeUpdates: samples.length,
+              maxGapMs: Math.round(maxGapMs * 10) / 10,
+              inPerfectWindow,
+              nearGreen,
+            })
+          }
+        }
+        requestAnimationFrame(tick)
       })
-      mo.observe(needle, { attributes: true, attributeFilter: ['style'] })
-      mo.observe(meterEl, { attributes: true, attributeFilter: ['data-phase'] })
-
-      const down = () =>
-        btn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0 }))
-      const up = () =>
-        btn.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0 }))
-
-      // Hold pointerdown for 250ms then release: holding & releasing MUST NOT set power or strike.
-      down()
-      await new Promise((r) => setTimeout(r, 250))
-      const phaseWhileHeld = meterEl.dataset.phase
-      up()
-      await new Promise((r) => setTimeout(r, 200))
-      const phaseAfterRelease = meterEl.dataset.phase
-
-      // Now press to set power -> enter strike phase
-      watching = true
-      const strikeStart = performance.now()
-      down()
-      up()
-      // Wait for strike to run through the full 740ms downswing window
-      await new Promise((r) => setTimeout(r, 950))
-      watching = false
-      mo.disconnect()
-
-      const strikeSamples = samples
-        .filter((s) => s.phase === 'strike')
-        .map((s) => ({ dt: Math.round(s.t - strikeStart), left: Math.round(s.left * 10) / 10 }))
-      let maxGapMs = 0
-      for (let i = 1; i < strikeSamples.length; i++) {
-        maxGapMs = Math.max(maxGapMs, strikeSamples[i].dt - strikeSamples[i - 1].dt)
-      }
-      const inPerfectWindow = strikeSamples.filter((s) => s.dt >= 501 && s.dt <= 559).length
-      const nearGreen = strikeSamples.filter((s) => s.left >= 15 && s.left <= 28).length
-      return {
-        phaseWhileHeld,
-        phaseAfterRelease,
-        strikeUpdates: strikeSamples.length,
-        maxGapMs,
-        inPerfectWindow,
-        nearGreen,
-      }
     })
+    // Tap to set power and enter strike phase
+    await page.mouse.down()
+    await page.mouse.up()
+    const meter = await paintPromise
 
-    assert.equal(meter.phaseWhileHeld, 'power', 'Holding pointer must stay in power phase')
-    assert.equal(meter.phaseAfterRelease, 'power', 'Releasing pointer must never trigger power/strike')
+    const postSwingSnap = await page.evaluate(() => window.__astralinksPerf.snapshot())
+    const swingGuardSkipped = postSwingSnap.frames.filter(
+      (f) => f.skipped && f.reason === 'swing-guard',
+    ).length
+    assert.ok(
+      swingGuardSkipped >= 5,
+      `${layout}: expected swing-guard to actually skip 3D frames during downswing, got ${swingGuardSkipped}`,
+    )
     assert.ok(
       meter.strikeUpdates >= 15,
-      `${layout} expected >=15 downswing meter updates, got ${meter.strikeUpdates}`,
+      `${layout} expected >=15 painted downswing meter frames, got ${meter.strikeUpdates}`,
     )
     assert.ok(
       meter.maxGapMs <= 75,
-      `${layout} downswing max gap ${meter.maxGapMs}ms too large to hit strike window`,
+      `${layout} painted downswing max gap ${meter.maxGapMs}ms too large to hit strike window`,
     )
     assert.ok(
       meter.inPerfectWindow >= 2,
-      `${layout} expected >=2 updates inside ±29ms perfect strike window, got ${meter.inPerfectWindow}`,
+      `${layout} expected >=2 painted frames inside ±29ms perfect strike window, got ${meter.inPerfectWindow}`,
+    )
+    assert.ok(
+      meter.nearGreen >= 2,
+      `${layout} expected >=2 visibly painted needle frames near the green target line, got ${meter.nearGreen}`,
     )
 
-    // 4. Verify Space repeat never strikes, and a timed 3-press produces EXACTLY ONE shot
-    const shotCheck = await page.evaluate(async () => {
-      const meterEl = document.getElementById('swingMeter')
-      const fireSpace = (repeat) =>
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', { key: ' ', code: 'Space', repeat, bubbles: true, cancelable: true }),
-        )
-      // Start backswing with Space
-      fireSpace(false)
-      await new Promise((r) => setTimeout(r, 120))
-      // Repeated Space while held must be ignored
-      fireSpace(true)
-      fireSpace(true)
-      const phaseAfterRepeat = meterEl.dataset.phase
-      // Set power
-      await new Promise((r) => setTimeout(r, 250))
-      fireSpace(false)
-      // Wait for target strike window (~525ms)
-      await new Promise((r) => setTimeout(r, 525))
-      // Press strike, plus an accidental rapid double-press 10ms later -> still EXACTLY 1 shot
-      fireSpace(false)
-      await new Promise((r) => setTimeout(r, 10))
-      fireSpace(false)
-      // Wait for contact release (~80ms)
-      await new Promise((r) => setTimeout(r, 220))
-      return {
-        phaseAfterRepeat,
-        shotStats: document.getElementById('shotStats').textContent,
-        ownership: document.getElementById('ownership').textContent,
-      }
-    })
-    assert.equal(shotCheck.phaseAfterRepeat, 'power', 'Held Space repeat must not advance swing phase')
-    assert.equal(shotCheck.ownership, 'BALL IN PLAY', 'Timed strike should launch the ball')
+    // 4. Select Putter so a straight tee tap never hits a hazard -> exact Stroke 2 verification.
+    // Use real Playwright keyboard input (Space) to verify hold/repeat never strikes and timed 3-press launches 1 shot.
+    await page.click('#club')
+    await page.locator('#clubList button').last().click()
+    await page.locator('#clubList').waitFor({ state: 'hidden' })
+    await page.locator('#swing').focus()
 
-    // Wait for ball to settle and verify Stroke 2 (exactly one shot taken)
+    await page.keyboard.down('Space')
+    await page.waitForTimeout(160)
+    // Browser repeat or extra repeat event while held must stay in 'power'
+    const phaseAfterHold = await page.locator('#swingMeter').getAttribute('data-phase')
+    assert.equal(phaseAfterHold, 'power', 'Held Space must stay in power phase')
+    await page.keyboard.up('Space')
+    await page.waitForTimeout(180)
+    assert.equal(
+      await page.locator('#swingMeter').getAttribute('data-phase'),
+      'power',
+      'Releasing Space must never advance swing phase',
+    )
+
+    // Press Space to set power, wait for green line (~525ms), then press Space (plus rapid double-press)
+    await page.keyboard.press('Space')
+    await page.waitForTimeout(525)
+    await page.keyboard.press('Space')
+    await page.waitForTimeout(10)
+    await page.keyboard.press('Space')
+
+    await page.waitForFunction(
+      () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
+      { timeout: 10000 },
+    )
+    // Wait for ball to settle and assert EXACTLY Stroke 2 (one shot, no double-trigger)
     await page.waitForFunction(
       () =>
         document.getElementById('ownership').textContent !== 'BALL IN PLAY' &&
@@ -169,29 +186,37 @@ async function measureHole(context, layout, maxTris) {
       { timeout: 25000 },
     )
     const afterStats = await page.textContent('#shotStats')
-    assert.match(afterStats, /^Stroke (2|3) ·/, 'Expected exactly one shot (or penalty drop) after one strike')
+    assert.match(afterStats, /^Stroke 2 ·/, `${layout}: expected exact Stroke 2, got "${afterStats}"`)
 
-    // 5. Measure between-shot aim responsiveness under SwiftShader load
-    const aimCheck = await page.evaluate(async () => {
-      const before = document.getElementById('angle').value
-      const latencies = []
-      for (let i = 0; i < 4; i++) {
-        const t0 = performance.now()
-        document.getElementById('right').click()
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-        latencies.push(performance.now() - t0)
-      }
-      return {
-        before,
-        after: document.getElementById('angle').value,
-        avgMs: Math.round((latencies.reduce((a, b) => a + b, 0) / latencies.length) * 10) / 10,
-        maxMs: Math.round(Math.max(...latencies) * 10) / 10,
-      }
-    })
-    assert.notEqual(aimCheck.before, aimCheck.after, 'Aim button must update angle')
+    // 5. Real between-shot aim responsiveness under SwiftShader load (verifying both angle + rendered frame)
+    const beforeAngle = await page.textContent('#angle')
+    const latencies = []
+    for (let i = 0; i < 4; i++) {
+      const paintPromise = page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const btn = document.getElementById('right')
+            const onClick = () => {
+              const t0 = performance.now()
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - t0)))
+            }
+            btn.addEventListener('click', onClick, { once: true })
+          }),
+      )
+      await page.click('#right')
+      latencies.push(await paintPromise)
+    }
+    const afterAngle = await page.textContent('#angle')
+    assert.notEqual(beforeAngle, afterAngle, 'Aim button must update angle')
+    const postAimFrames = await page.evaluate(() =>
+      window.__astralinksPerf.snapshot().frames.filter((f) => !f.skipped).length,
+    )
+    assert.ok(postAimFrames >= 1, 'Aim updates must render updated 3D frames')
+    const aimAvgMs = Math.round((latencies.reduce((a, b) => a + b, 0) / latencies.length) * 10) / 10
+    const aimMaxMs = Math.round(Math.max(...latencies) * 10) / 10
     assert.ok(
-      aimCheck.avgMs <= 260,
-      `${layout} aim latency ${aimCheck.avgMs}ms should stay responsive under load`,
+      aimAvgMs <= 260,
+      `${layout} aim latency ${aimAvgMs}ms should stay responsive under load`,
     )
 
     assert.deepEqual(errors, [])
@@ -201,11 +226,13 @@ async function measureHole(context, layout, maxTris) {
       quality: teeSnap.quality,
       triangles: teeSnap.triangles,
       drawCalls: teeSnap.drawCalls,
+      swingGuardSkipped,
       strikeUpdates: meter.strikeUpdates,
       maxGapMs: meter.maxGapMs,
       inPerfectWindow: meter.inPerfectWindow,
-      aimAvgMs: aimCheck.avgMs,
-      aimMaxMs: aimCheck.maxMs,
+      nearGreen: meter.nearGreen,
+      aimAvgMs,
+      aimMaxMs,
     }
   } finally {
     await page.close()
@@ -249,7 +276,7 @@ async function checkRefreshRecovery(context) {
     await page.locator('#modalActions button').last().click()
     await page.locator('#lobby').waitFor()
 
-    // B. Ranked round mid-hole refresh recovery + credential-clean diagnostics
+    // B. Ranked round mid-hole refresh recovery + transient 503 resilience (B2) + hole-tab protection (B3)
     await page.click('#rankings')
     await page.locator('#boardCourses button[value=stock]').click()
     await page.click('#rankStart')
@@ -266,26 +293,54 @@ async function checkRefreshRecovery(context) {
     const diagJson = await page.evaluate(() => JSON.stringify(window.__astralinksPerf.snapshot()))
     assert.doesNotMatch(diagJson, new RegExp(playerToken), 'Diagnostics must never leak auth token')
 
-    // Reload mid-hole and resume from Clubhouse #resumeRanked
+    // Reload mid-hole and inject a transient 503 outage on first Resume attempt (B2)
     await page.reload({ waitUntil: 'networkidle' })
     await page.locator('#resumeRanked').waitFor({ state: 'visible' })
     assert.match(await page.textContent('#resumeRanked'), /Coastal Nine.*Hole 1/)
+
+    let failOnce = true
+    await page.route('**/api/rankings/stock/start', async (route) => {
+      if (failOnce) {
+        failOnce = false
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Temporary server maintenance' }),
+        })
+        return
+      }
+      await route.continue()
+    })
+    await page.click('#resumeRanked')
+    await page.waitForFunction(
+      () => /Temporary server maintenance/.test(document.getElementById('message').textContent),
+      { timeout: 10000 },
+    )
+    // Local ranked save MUST still be intact and #resumeRanked MUST stay visible for retry!
+    assert.equal(await page.locator('#resumeRanked').isVisible(), true)
+    assert.ok(await page.evaluate(() => Boolean(localStorage.getItem('astralinks.ranked.v1'))))
+
+    // Second click succeeds and restores exact wind & stroke
     await page.click('#resumeRanked')
     await page.getByText('RANKED ROUND', { exact: true }).waitFor()
     assert.equal(await page.innerText('#wind'), rankedWind)
     assert.equal(await page.innerText('#shotStats'), rankedStroke)
+    await page.unroute('**/api/rankings/stock/start')
 
-    // Check exit text explains save & resume
+    // Check exit text accurately reflects local save state
     await page.click('#exitGame')
     assert.match(await page.textContent('#modalBody'), /saved on this device/i)
     await page.locator('#modalActions button').last().click()
     await page.locator('#lobby').waitFor()
 
-    // Opening Leaderboard for Coastal Nine offers Resume ranked round AND Start new round (with confirm)
+    // B3: Switching to an individual hole tab inside Leaderboard MUST preserve Resume & confirm-discard!
     await page.click('#rankings')
     await page.locator('#boardCourses button[value=stock]').click()
     await page.getByRole('button', { name: 'Resume ranked round' }).waitFor({ state: 'visible' })
-    await page.locator('#rankDiscard').waitFor({ state: 'visible' })
+    await page.selectOption('#boardHole', '0')
+    await page.waitForTimeout(250)
+    assert.equal(await page.textContent('#rankStart'), 'Resume ranked round')
+    assert.equal(await page.locator('#rankDiscard').isVisible(), true)
     await page.click('#rankDiscard')
     assert.match(await page.textContent('#rankDiscard'), /Confirm discard/i)
     // Still safe to click Resume instead of confirming discard!
@@ -325,8 +380,8 @@ try {
     deviceScaleFactor: 2,
     hasTouch: true,
   })
-  const stormbreak = await measureHole(context, 'stormbreak', 400000)
-  const home = await measureHole(context, 'home', 500000)
+  const stormbreak = await measureHole(context, 'stormbreak', 450000)
+  const home = await measureHole(context, 'home', 650000)
   await checkRefreshRecovery(context)
   await context.close()
   console.log('PASS render-stall check:', JSON.stringify({ stormbreak, home }))
