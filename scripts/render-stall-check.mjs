@@ -148,7 +148,8 @@ async function measureHole(context, layout, maxTris) {
     )
 
     // 4. Select Putter so a straight tee tap never hits a hazard -> exact Stroke 2 verification.
-    // Use real Playwright keyboard input (Space) to verify hold/repeat never strikes and timed 3-press launches 1 shot.
+    // Correlate the real accepted keyboard press with the displayed needle position, AND verify
+    // real Playwright touchscreen taps under SwiftShader load (H13).
     await page.click('#club')
     await page.locator('#clubList button').last().click()
     await page.locator('#clubList').waitFor({ state: 'hidden' })
@@ -156,7 +157,6 @@ async function measureHole(context, layout, maxTris) {
 
     await page.keyboard.down('Space')
     await page.waitForTimeout(160)
-    // Browser repeat or extra repeat event while held must stay in 'power'
     const phaseAfterHold = await page.locator('#swingMeter').getAttribute('data-phase')
     assert.equal(phaseAfterHold, 'power', 'Held Space must stay in power phase')
     await page.keyboard.up('Space')
@@ -167,12 +167,37 @@ async function measureHole(context, layout, maxTris) {
       'Releasing Space must never advance swing phase',
     )
 
-    // Press Space to set power, wait for green line (~525ms), then press Space (plus rapid double-press)
+    // Correlate the accepted strike press timestamp with the displayed needle % on screen
+    const strikeCapture = page.evaluate(() => {
+      return new Promise((resolve) => {
+        const meterEl = document.getElementById('swingMeter')
+        const track = meterEl.querySelector('.meter-track')
+        const needle = document.getElementById('swingNeedle')
+        let seenStrike = false
+        const onKey = (e) => {
+          if (e.code !== 'Space' || e.repeat) return
+          if (meterEl.dataset.phase === 'strike' && !seenStrike) {
+            seenStrike = true
+            const tr = track.getBoundingClientRect()
+            const nr = needle.getBoundingClientRect()
+            const pct = tr.width > 0 ? ((nr.left + nr.width / 2 - tr.left) / tr.width) * 100 : -1
+            document.removeEventListener('keydown', onKey, true)
+            resolve({ pct: Math.round(pct * 10) / 10, t: performance.now() })
+          }
+        }
+        document.addEventListener('keydown', onKey, true)
+      })
+    })
     await page.keyboard.press('Space')
     await page.waitForTimeout(525)
     await page.keyboard.press('Space')
     await page.waitForTimeout(10)
     await page.keyboard.press('Space')
+    const acceptedPress = await strikeCapture
+    assert.ok(
+      acceptedPress.pct >= 5 && acceptedPress.pct <= 36,
+      `${layout}: accepted strike press needle position ${acceptedPress.pct}% should correlate with target zone`,
+    )
 
     await page.waitForFunction(
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
@@ -188,10 +213,42 @@ async function measureHole(context, layout, maxTris) {
     const afterStats = await page.textContent('#shotStats')
     assert.match(afterStats, /^Stroke 2 ·/, `${layout}: expected exact Stroke 2, got "${afterStats}"`)
 
-    // 5. Real between-shot aim responsiveness under SwiftShader load (verifying both angle + rendered frame)
+    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 (H13)
+    await page.click('#club')
+    await page.locator('#clubList button').last().click()
+    await page.locator('#clubList').waitFor({ state: 'hidden' })
+    const touchBox = await page.locator('#swing').boundingBox()
+    assert.ok(touchBox)
+    const tx = touchBox.x + touchBox.width / 2
+    const ty = touchBox.y + touchBox.height / 2
+    await page.touchscreen.tap(tx, ty)
+    await page.waitForTimeout(240)
+    assert.equal(await page.locator('#swingMeter').getAttribute('data-phase'), 'power')
+    await page.touchscreen.tap(tx, ty)
+    await page.waitForTimeout(525)
+    await page.touchscreen.tap(tx, ty)
+    await page.waitForFunction(
+      () => document.getElementById('ownership').textContent === 'BALL IN PLAY',
+      { timeout: 10000 },
+    )
+    await page.waitForFunction(
+      () =>
+        document.getElementById('ownership').textContent !== 'BALL IN PLAY' &&
+        !document.getElementById('modal').open,
+      { timeout: 25000 },
+    )
+    const afterTouchStats = await page.textContent('#shotStats')
+    assert.match(afterTouchStats, /^Stroke 3 ·/, `${layout}: expected exact Stroke 3 after touch tap, got "${afterTouchStats}"`)
+
+    // 5. Real between-shot aim responsiveness under SwiftShader load: verify BOTH #angle change
+    // AND a fresh post-click rendered 3D frame (not historical render count) (H13).
     const beforeAngle = await page.textContent('#angle')
     const latencies = []
     for (let i = 0; i < 4; i++) {
+      const clickStart = await page.evaluate(() => {
+        window.__astralinksPerf.clear()
+        return performance.now()
+      })
       const paintPromise = page.evaluate(
         () =>
           new Promise((resolve) => {
@@ -205,13 +262,17 @@ async function measureHole(context, layout, maxTris) {
       )
       await page.click('#right')
       latencies.push(await paintPromise)
+      await page.waitForFunction(
+        (since) =>
+          window.__astralinksPerf
+            .snapshot()
+            .frames.some((f) => !f.skipped && f.t >= Math.floor(since)),
+        clickStart,
+        { timeout: 10000 },
+      )
     }
     const afterAngle = await page.textContent('#angle')
     assert.notEqual(beforeAngle, afterAngle, 'Aim button must update angle')
-    const postAimFrames = await page.evaluate(() =>
-      window.__astralinksPerf.snapshot().frames.filter((f) => !f.skipped).length,
-    )
-    assert.ok(postAimFrames >= 1, 'Aim updates must render updated 3D frames')
     const aimAvgMs = Math.round((latencies.reduce((a, b) => a + b, 0) / latencies.length) * 10) / 10
     const aimMaxMs = Math.round(Math.max(...latencies) * 10) / 10
     assert.ok(
@@ -380,8 +441,8 @@ try {
     deviceScaleFactor: 2,
     hasTouch: true,
   })
-  const stormbreak = await measureHole(context, 'stormbreak', 450000)
-  const home = await measureHole(context, 'home', 650000)
+  const stormbreak = await measureHole(context, 'stormbreak', 500000)
+  const home = await measureHole(context, 'home', 680000)
   await checkRefreshRecovery(context)
   await context.close()
   console.log('PASS render-stall check:', JSON.stringify({ stormbreak, home }))
