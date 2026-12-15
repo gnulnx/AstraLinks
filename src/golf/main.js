@@ -202,11 +202,15 @@ function switchScreen(s) {
   for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game']) $(id).hidden = id !== s
 }
 let challengeTarget = null
-const menu = clubhouse(builderEnabled ? library : () => [], (selection) => {
-  course = selection
-  challengeTarget = null
-  sharedWinds = null
-})
+const menu = clubhouse(
+  builderEnabled ? library : () => [],
+  (selection) => {
+    course = selection
+    challengeTarget = null
+    sharedWinds = null
+  },
+  (id) => openBoard(id, true),
+)
 menu.load(params.get('course'), params.get('practice'))
 sharedWinds = sharedWind(params, course.holes.length)
 if (sharedWinds) {

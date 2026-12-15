@@ -373,7 +373,6 @@ export function rankings(menu, start, practice) {
     dialog.close()
     practice(dailyHole(Date.parse(date)))
   }
-  $('playRanked').onclick = () => open(menu.current().id, true)
   $('rankings').onclick = () => open(menu.current().id)
   $('boardClose').onclick = () => dialog.close()
   dialog.onclose = () => {
