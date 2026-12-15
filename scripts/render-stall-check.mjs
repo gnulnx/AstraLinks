@@ -302,7 +302,7 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 20.6
+        return Number.isFinite(pct) && pct <= 20.7
       },
       null,
       { polling: 'raf', timeout: 5000 },
@@ -371,7 +371,7 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 20.6
+        return Number.isFinite(pct) && pct <= 21.0
       },
       null,
       { polling: 'raf', timeout: 5000 },

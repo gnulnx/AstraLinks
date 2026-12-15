@@ -307,3 +307,28 @@ test('resetWarmup clears stale per-hole measurement window without erasing learn
   assert.equal(postHoleLoad.quality.name, 'high')
   assert.equal(postHoleLoad.swingGuardArmed, false)
 })
+
+test('catches delayed Chromium double-buffered swap-chain GPU stall arriving on tick N+2 after a 16.7ms paced tick', () => {
+  const guard = createRenderGuard({ warmupFrames: 0 })
+  let t = 1000
+  guard.markInteractive(t)
+  // Submit frame N
+  guard.beginFrame(t, { rafDelta: 16.7 })
+  assert.equal(guard.shouldRender3D(t, { animating: true }).render, true)
+  guard.markRendered(t)
+
+  // Tick N+1 arrives 16.7ms later (spare swap-chain buffer!) -> fast direct cycle
+  t += 16.7
+  const fastCheck = guard.beginFrame(t, { rafDelta: 16.7 })
+  assert.ok(Math.abs(fastCheck.measuredCycleMs - 16.7) < 0.01)
+  // Suppose tick N+1 is skipped (e.g., paced), so NO new render was submitted on N+1.
+
+  // Tick N+2 arrives 520ms later when the GPU finishes frame N's draw!
+  t += 520
+  const delayed = guard.beginFrame(t, { rafDelta: 520 })
+  assert.equal(delayed.measuredCycleMs, 520, 'must detect delayed swap-chain stall on tick N+2')
+  // And MUST enforce stall-recovery skip instead of immediately submitting another 520ms frame!
+  const dec = guard.shouldRender3D(t, { animating: true })
+  assert.equal(dec.render, false)
+  assert.equal(dec.reason, 'stall-recovery')
+})

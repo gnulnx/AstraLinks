@@ -93,6 +93,10 @@ export function createRenderGuard(options = {}) {
   let cooldownSkipFrames = 0
   let pendingRenderMeasure = false
   let pendingRenderStartedAt = 0
+  // Track up to 2 post-submit rAF callbacks so delayed Chromium double/triple-buffered
+  // swap-chain GPU stalls (e.g. submit -> 16.7ms spare buffer -> 500ms GPU backpressure)
+  // are caught and paced rather than blindly submitting another heavy 3D frame.
+  let swapChainWatchFrames = 0
   let ewmaRenderCycleMs = 16.7
   let lastRenderCycleMs = 0
   let renderedFrames = 0
@@ -132,6 +136,7 @@ export function createRenderGuard(options = {}) {
     cooldownSkipFrames = 0
     nextAllowedRenderAt = 0
     pendingRenderMeasure = false
+    swapChainWatchFrames = 0
   }
 
   function downgrade(now) {
@@ -158,111 +163,125 @@ export function createRenderGuard(options = {}) {
 
     if (!hidden && rafDelta !== null) updateCadence(rafDelta)
 
+    let cycle = null
     if (pendingRenderMeasure) {
       pendingRenderMeasure = false
-      const cycle = now - pendingRenderStartedAt
-      if (!hidden && cycle > 0 && cycle <= cfg.maxValidGapMs) {
-        measuredCycleMs = cycle
-        lastRenderCycleMs = cycle
-        lastRenderCompletedAt = now
-        if (rafDelta === null) updateCadence(cycle)
+      const directCycle = now - pendingRenderStartedAt
+      if (!hidden && directCycle > 0 && directCycle <= cfg.maxValidGapMs) {
+        cycle = directCycle
+        if (directCycle >= cfg.severeStallMs) swapChainWatchFrames = 0
+      } else {
+        swapChainWatchFrames = 0
+      }
+    } else if (swapChainWatchFrames > 0) {
+      swapChainWatchFrames--
+      if (!hidden && rafDelta !== null && rafDelta >= cfg.severeStallMs && rafDelta <= cfg.maxValidGapMs) {
+        cycle = rafDelta
+        swapChainWatchFrames = 0
+      }
+    }
 
-        const cadence = effectiveCadenceMs()
-        const downHighMedian = Math.max(cfg.downFromHighMedianMs, cadence * 1.65)
-        const downHighStall = Math.max(cfg.downFromHighStallMs, cadence * 2.4)
-        const downMedMedian = Math.max(cfg.downFromMediumMedianMs, cadence * 2.2)
-        const downMedStall = Math.max(cfg.downFromMediumStallMs, cadence * 3.5)
-        const guardSlow = Math.max(cfg.swingGuardSlowMs, cadence * 1.8)
-        const guardStall = Math.max(cfg.swingGuardStallMs, cadence * 3.0)
-        const guardMidStall = Math.max(cfg.swingGuardMidSwingStallMs, cadence * 2.2)
-        const upgradeLimit = Math.max(cfg.upgradeMaxMs, cadence * 1.25)
-        const guardRecoverLimit = Math.max(cfg.swingGuardRecoverMs, cadence * 1.35)
+    if (cycle !== null) {
+      measuredCycleMs = cycle
+      lastRenderCycleMs = cycle
+      lastRenderCompletedAt = now
+      if (rafDelta === null) updateCadence(cycle)
 
-        // H3: Apply severe-stall cooldown even during warmup so consecutive 300-500ms
-        // frames cannot pile up before warmup ends, without prematurely downgrading a healthy GPU.
-        if (cycle >= cfg.severeStallMs) {
-          const skip = cycle >= cfg.heavyStallMs ? 2 : 1
-          cooldownSkipFrames = Math.max(cooldownSkipFrames, skip)
-          const cooldownMs = Math.min(cfg.maxRecoveryCooldownMs, Math.round(cycle * 0.4))
-          nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + cooldownMs)
+      const cadence = effectiveCadenceMs()
+      const downHighMedian = Math.max(cfg.downFromHighMedianMs, cadence * 1.65)
+      const downHighStall = Math.max(cfg.downFromHighStallMs, cadence * 2.4)
+      const downMedMedian = Math.max(cfg.downFromMediumMedianMs, cadence * 2.2)
+      const downMedStall = Math.max(cfg.downFromMediumStallMs, cadence * 3.5)
+      const guardSlow = Math.max(cfg.swingGuardSlowMs, cadence * 1.8)
+      const guardStall = Math.max(cfg.swingGuardStallMs, cadence * 3.0)
+      const guardMidStall = Math.max(cfg.swingGuardMidSwingStallMs, cadence * 2.2)
+      const upgradeLimit = Math.max(cfg.upgradeMaxMs, cadence * 1.25)
+      const guardRecoverLimit = Math.max(cfg.swingGuardRecoverMs, cadence * 1.35)
+
+      // H3: Apply severe-stall cooldown even during warmup so consecutive 300-500ms
+      // frames cannot pile up before warmup ends, without prematurely downgrading a healthy GPU.
+      if (cycle >= cfg.severeStallMs) {
+        const skip = cycle >= cfg.heavyStallMs ? 2 : 1
+        cooldownSkipFrames = Math.max(cooldownSkipFrames, skip)
+        const cooldownMs = Math.min(cfg.maxRecoveryCooldownMs, Math.round(cycle * 0.4))
+        nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + cooldownMs)
+      }
+
+      if (warmupRemaining > 0 && !swingActive) {
+        warmupRemaining--
+      } else {
+        ewmaRenderCycleMs =
+          recentCycles.length === 0 ? cycle : ewmaRenderCycleMs * 0.75 + cycle * 0.25
+        recentCycles.push(cycle)
+        if (recentCycles.length > cfg.windowSize) recentCycles.shift()
+
+        if (cycle < cfg.severeStallMs && tierIndex < 2) {
+          const activeTier = tier()
+          const paceAfterComplete = Math.max(
+            activeTier.minInteractiveIntervalMs * 0.5,
+            Math.min(cfg.maxRecoveryCooldownMs, Math.round(ewmaRenderCycleMs * 0.35)),
+          )
+          nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + paceAfterComplete)
         }
 
-        if (warmupRemaining > 0 && !swingActive) {
-          warmupRemaining--
-        } else {
-          ewmaRenderCycleMs =
-            recentCycles.length === 0 ? cycle : ewmaRenderCycleMs * 0.75 + cycle * 0.25
-          recentCycles.push(cycle)
-          if (recentCycles.length > cfg.windowSize) recentCycles.shift()
+        const sorted = recentCycles.slice().sort((a, b) => a - b)
+        const medianCycle = percentile(sorted, 0.5)
+        const slowGuardCount = recentCycles.filter((v) => v >= guardSlow).length
+        const sharpGuardCount = recentCycles.filter((v) => v >= guardStall).length
 
-          if (cycle < cfg.severeStallMs && tierIndex < 2) {
-            const activeTier = tier()
-            const paceAfterComplete = Math.max(
-              activeTier.minInteractiveIntervalMs * 0.5,
-              Math.min(cfg.maxRecoveryCooldownMs, Math.round(ewmaRenderCycleMs * 0.35)),
-            )
-            nextAllowedRenderAt = Math.max(nextAllowedRenderAt, now + paceAfterComplete)
+        // Swing guard arming / disarming
+        if (
+          sharpGuardCount >= cfg.swingGuardStallCount ||
+          (swingActive && cycle >= guardMidStall) ||
+          slowGuardCount >= cfg.swingGuardSlowCount
+        ) {
+          swingGuardArmed = true
+          guardHealthyStreak = 0
+        } else if (cycle <= guardRecoverLimit && tierIndex === 2) {
+          guardHealthyStreak++
+          if (guardHealthyStreak >= cfg.swingGuardRecoverStreak) {
+            swingGuardArmed = false
+            guardHealthyStreak = 0
           }
+        } else if (cycle > guardRecoverLimit) {
+          guardHealthyStreak = 0
+        }
 
-          const sorted = recentCycles.slice().sort((a, b) => a - b)
-          const medianCycle = percentile(sorted, 0.5)
-          const slowGuardCount = recentCycles.filter((v) => v >= guardSlow).length
-          const sharpGuardCount = recentCycles.filter((v) => v >= guardStall).length
-
-          // Swing guard arming / disarming
+        // Outlier-resistant quality tier downgrade / upgrade with hysteresis
+        if (tierIndex === 2) {
+          const stalls = recentCycles.filter((v) => v >= downHighStall).length
           if (
-            sharpGuardCount >= cfg.swingGuardStallCount ||
-            (swingActive && cycle >= guardMidStall) ||
-            slowGuardCount >= cfg.swingGuardSlowCount
+            stalls >= cfg.downFromHighStallCount ||
+            (recentCycles.length >= cfg.minSamples && medianCycle >= downHighMedian)
           ) {
-            swingGuardArmed = true
-            guardHealthyStreak = 0
-          } else if (cycle <= guardRecoverLimit && tierIndex === 2) {
-            guardHealthyStreak++
-            if (guardHealthyStreak >= cfg.swingGuardRecoverStreak) {
-              swingGuardArmed = false
-              guardHealthyStreak = 0
-            }
-          } else if (cycle > guardRecoverLimit) {
-            guardHealthyStreak = 0
+            tierChanged = downgrade(now)
           }
-
-          // Outlier-resistant quality tier downgrade / upgrade with hysteresis
-          if (tierIndex === 2) {
-            const stalls = recentCycles.filter((v) => v >= downHighStall).length
-            if (
-              stalls >= cfg.downFromHighStallCount ||
-              (recentCycles.length >= cfg.minSamples && medianCycle >= downHighMedian)
-            ) {
-              tierChanged = downgrade(now)
-            }
-          } else if (tierIndex === 1) {
-            const stalls = recentCycles.filter((v) => v >= downMedStall).length
-            if (
-              stalls >= cfg.downFromMediumStallCount ||
-              (recentCycles.length >= cfg.minSamples && medianCycle >= downMedMedian)
-            ) {
-              tierChanged = downgrade(now)
-            } else if (
-              cycle <= upgradeLimit &&
-              now - lastDowngradeAt >= cfg.upgradeCooldownMs
-            ) {
-              upgradeHealthyStreak++
-              if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
-            } else if (cycle > upgradeLimit) {
-              upgradeHealthyStreak = 0
-            }
-          } else {
-            // tierIndex === 0 ('low')
-            if (
-              cycle <= upgradeLimit &&
-              now - lastDowngradeAt >= cfg.upgradeCooldownMs
-            ) {
-              upgradeHealthyStreak++
-              if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
-            } else if (cycle > upgradeLimit) {
-              upgradeHealthyStreak = 0
-            }
+        } else if (tierIndex === 1) {
+          const stalls = recentCycles.filter((v) => v >= downMedStall).length
+          if (
+            stalls >= cfg.downFromMediumStallCount ||
+            (recentCycles.length >= cfg.minSamples && medianCycle >= downMedMedian)
+          ) {
+            tierChanged = downgrade(now)
+          } else if (
+            cycle <= upgradeLimit &&
+            now - lastDowngradeAt >= cfg.upgradeCooldownMs
+          ) {
+            upgradeHealthyStreak++
+            if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
+          } else if (cycle > upgradeLimit) {
+            upgradeHealthyStreak = 0
+          }
+        } else {
+          // tierIndex === 0 ('low')
+          if (
+            cycle <= upgradeLimit &&
+            now - lastDowngradeAt >= cfg.upgradeCooldownMs
+          ) {
+            upgradeHealthyStreak++
+            if (upgradeHealthyStreak >= cfg.upgradeStreak) tierChanged = upgrade()
+          } else if (cycle > upgradeLimit) {
+            upgradeHealthyStreak = 0
           }
         }
       }
@@ -323,6 +342,7 @@ export function createRenderGuard(options = {}) {
     lastRenderSubmittedAt = now
     pendingRenderMeasure = true
     pendingRenderStartedAt = now
+    swapChainWatchFrames = 2
   }
 
   // Call on any user action (aim, club, spin, flyover, hole switch, resize, modal close)
@@ -334,12 +354,14 @@ export function createRenderGuard(options = {}) {
   // M6: Clear any in-flight next-rAF render-cycle measurement across mode/replay/visibility boundaries.
   function clearPendingRender() {
     pendingRenderMeasure = false
+    swapChainWatchFrames = 0
   }
 
   function setHidden(isHidden) {
     hidden = Boolean(isHidden)
     if (hidden) {
       pendingRenderMeasure = false
+      swapChainWatchFrames = 0
       cooldownSkipFrames = 0
     }
   }
