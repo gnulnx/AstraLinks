@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  chromium:
+  core-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,6 +26,38 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run build
       - run: node scripts/golf-lobby-check.mjs
-      - run: node scripts/rankings-check.mjs
+      - run: node scripts/scorecard-check.mjs
       - run: node scripts/putting-lab-check.mjs
       - run: npm run test:static
+      - run: npm run build:site
+
+  boards-and-multiplayer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run build
+      - run: node scripts/rankings-check.mjs
+      - run: node scripts/daily-check.mjs
+      - run: node scripts/online-check.mjs
+      - run: node scripts/highlights-check.mjs
+
+  render-stall:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run build
+      - run: node scripts/render-stall-check.mjs

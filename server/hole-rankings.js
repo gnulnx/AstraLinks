@@ -1,5 +1,5 @@
 import { rankedCourses, tideline } from '../src/golf/course.js'
-import { newRound, takeShot } from '../src/golf/round.js'
+import { newRound, nextHole, takeShot } from '../src/golf/round.js'
 
 const maxStrokes = 12
 const maxClips = 27
@@ -70,8 +70,213 @@ export function dailyHoleResult(daily, game) {
   return { score, wind: daily.wind, highlight }
 }
 
+export function sanitizeShot(input) {
+  return {
+    aim: input.aim,
+    club: input.club,
+    power: input.power,
+    timing: input.timing,
+    spin: input.spin ?? 'none',
+  }
+}
+
+export function shotsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i],
+      y = b[i]
+    if (
+      !x ||
+      !y ||
+      x.aim !== y.aim ||
+      x.club !== y.club ||
+      x.power !== y.power ||
+      x.timing !== y.timing ||
+      (x.spin ?? 'none') !== (y.spin ?? 'none')
+    )
+      return false
+  }
+  return true
+}
+
+export function splitAndReplayRanked(course, winds, shots) {
+  if (
+    !course ||
+    !Array.isArray(winds) ||
+    winds.length !== course.holes.length ||
+    !Array.isArray(shots) ||
+    shots.length > maxStrokes * course.holes.length
+  )
+    return null
+  const round = newRound(course)
+  const holeShots = []
+  const holeResults = []
+  let current = []
+  let highlight
+  for (const raw of shots) {
+    if (!raw || !Number.isFinite(raw.timing)) return null
+    const holeIdx = round.hole
+    round.wind = winds[holeIdx]
+    const clean = sanitizeShot(raw)
+    const shot = takeShot(course, round, clean)
+    if (!shot) return null
+    highlight = betterHighlight(highlight, shot)
+    current.push(clean)
+    if (round.stage === 'card') {
+      holeShots.push(current)
+      holeResults.push({
+        index: holeIdx,
+        score: round.players[0].scores[holeIdx],
+        wind: winds[holeIdx],
+        highlight,
+      })
+      current = []
+      highlight = undefined
+      nextHole(course, round)
+    }
+  }
+  if (round.stage !== 'finished' || holeShots.length !== course.holes.length) return null
+  return {
+    score: round.players[0].scores.reduce((a, b) => a + b, 0),
+    holeShots,
+    holeResults,
+  }
+}
+
+export function evaluateHoleSubmission(game, course, hole, index, shots) {
+  if (!Array.isArray(shots) || shots.length > maxStrokes) {
+    return { ok: false, status: 422, code: 'invalid', error: 'Hole could not be verified.' }
+  }
+  const cleanShots = []
+  for (const input of shots) {
+    if (!input || !Number.isFinite(input.timing)) {
+      return { ok: false, status: 422, code: 'invalid', error: 'Hole could not be verified.' }
+    }
+    cleanShots.push(sanitizeShot(input))
+  }
+  const result = replayHole(hole.hole, game.winds?.[index], cleanShots)
+  if (!result) {
+    return { ok: false, status: 422, code: 'invalid', error: 'Hole could not be verified.' }
+  }
+  const finished = Boolean(game.done || game.result)
+  const existing = Array.isArray(game.holeShots) ? game.holeShots[index] : undefined
+  if (finished) {
+    if (existing && shotsEqual(existing, cleanShots)) {
+      return {
+        ok: true,
+        idempotent: true,
+        finished: true,
+        result,
+        completedHoles: game.completedHoles ?? course.holes.length,
+      }
+    }
+    return { ok: false, status: 409, code: 'finished', error: 'Round already finished.' }
+  }
+  const expected = game.completedHoles ?? 0
+  if (index < expected) {
+    if (existing && shotsEqual(existing, cleanShots)) {
+      return { ok: true, idempotent: true, finished: false, result, completedHoles: expected }
+    }
+    return {
+      ok: false,
+      status: 409,
+      code: 'conflict',
+      error: 'Hole already completed with different shots.',
+    }
+  }
+  if (index > expected) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'out_of_order',
+      error: 'Previous hole must be saved before submitting this hole.',
+      completedHoles: expected,
+    }
+  }
+  return {
+    ok: true,
+    idempotent: false,
+    finished: false,
+    result,
+    cleanShots,
+    nextCompletedHoles: expected + 1,
+  }
+}
+
+export function evaluateFinishSubmission(game, course, shots, expectedScore) {
+  const replayed = splitAndReplayRanked(course, game.winds, shots)
+  if (!replayed || replayed.score !== expectedScore) {
+    return { ok: false, status: 422, code: 'invalid', error: 'Score could not be verified.' }
+  }
+  const checkedCount = game.completedHoles ?? 0
+  for (let h = 0; h < checkedCount; h++) {
+    if (!Array.isArray(game.holeShots?.[h]) || !shotsEqual(replayed.holeShots[h], game.holeShots[h])) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'conflict',
+        error: 'Submitted round does not match previously verified holes.',
+      }
+    }
+  }
+  if (game.done || game.result) {
+    // B1: Legacy finished rows lacking complete verified holeShots history cannot prove
+    // shot equality; reject retries explicitly instead of accepting conflicting histories.
+    const hasCompleteHistory =
+      Array.isArray(game.holeShots) &&
+      game.holeShots.length === course.holes.length &&
+      game.holeShots.every((hs, h) => Array.isArray(hs) && shotsEqual(replayed.holeShots[h], hs))
+    const scoreMatches = game.finalScore === undefined || game.finalScore === replayed.score
+    if (!hasCompleteHistory || !scoreMatches) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'finished',
+        error: 'Round already finished.',
+      }
+    }
+    return {
+      ok: true,
+      idempotent: true,
+      score: replayed.score,
+      holeShots: replayed.holeShots,
+      holeResults: replayed.holeResults,
+    }
+  }
+  return {
+    ok: true,
+    idempotent: false,
+    score: replayed.score,
+    holeShots: replayed.holeShots,
+    holeResults: replayed.holeResults,
+  }
+}
+
+export function checkpointHole(game, index, cleanShots) {
+  const expected = game.completedHoles ?? 0
+  if (game.done || game.result || index !== expected || !Array.isArray(cleanShots)) return false
+  const holeShots = Array.isArray(game.holeShots) ? game.holeShots.slice(0, expected) : []
+  holeShots.push(cleanShots)
+  game.holeShots = holeShots
+  game.completedHoles = expected + 1
+  return true
+}
+
+export function activeRankedSummary(game, course, includeTicket = false) {
+  if (!game || game.done || game.result) return null
+  return {
+    completedHoles: game.completedHoles ?? 0,
+    holes: course.holes.length,
+    ...(includeTicket ? { ticket: game.ticket } : {}),
+  }
+}
+
 export function publicGame(game) {
-  const { highlight, ...response } = game
+  const { highlight, holeShots, revision, finalScore, ...response } = game
+  if (Array.isArray(holeShots)) {
+    response.shots = holeShots.flat()
+    response.completedHoles = game.completedHoles ?? holeShots.length
+  }
   return response
 }
 

@@ -3,8 +3,52 @@ import { teeRadius, sandRadius } from './cove.js'
 import { addMesh, geometry, TAU, random } from './geometry.js'
 import { grain } from './cove-water.js'
 
+// Helper to split a large static mesh into spatial Z-band chunks for frustum culling
+// while sharing a single material.
+function addChunked(world, buckets, material, configure) {
+  for (const bucket of buckets.values()) {
+    if (!bucket.faces.length) continue
+    const g = geometry(bucket.pos, bucket.faces)
+    if (bucket.shade) g.setAttribute('shade', new T.Float32BufferAttribute(bucket.shade, 1))
+    const mesh = addMesh(world, g, material)
+    if (configure) configure(mesh)
+  }
+}
+
+// Smooth monotonic mapping concentrating columns across [lo, hi] within [left, right].
+function sampleAcross(u, left, right, lo, hi, midFrac = 0.7) {
+  const cLo = Math.max(left, Math.min(right, lo))
+  const cHi = Math.max(cLo, Math.min(right, hi))
+  const span = Math.max(1e-4, right - left)
+  const leftSpan = cLo - left
+  const midSpan = cHi - cLo
+  const rightSpan = right - cHi
+  if (midSpan >= span * 0.88 || midSpan < 1) return right - span * u
+  const outsideSpan = leftSpan + rightSpan
+  const rightFrac = outsideSpan > 0 ? (1 - midFrac) * (rightSpan / outsideSpan) : 0
+  const leftFrac = 1 - midFrac - rightFrac
+  // u runs from right (0) to left (1), matching the original rim-first winding order.
+  if (u <= rightFrac && rightFrac > 0) {
+    const t = u / rightFrac
+    return right - rightSpan * (t * t * 0.35 + t * 0.65)
+  }
+  if (u <= rightFrac + midFrac) {
+    const t = (u - rightFrac) / midFrac
+    return cHi - midSpan * t
+  }
+  const t = leftFrac > 0 ? (u - rightFrac - midFrac) / leftFrac : 1
+  return cLo - leftSpan * (t * 0.35 + t * t * 0.65)
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)))
+  return t * t * (3 - 2 * t)
+}
+
 // Sample the putting surface and the cliff cap along exactly the same rim.
-// Densify the rows around sharp corners instead of rounding off the inlets.
+// Densify rows and columns tightly over playable greens/perimeters (matching or
+// beating uniform fine tessellation) while keeping distant rough lean and split
+// into frustum-cullable Z-bands.
 export function buildLand(world, hole, terrain, grass, clock, puttingLab = false) {
   const {
     height,
@@ -17,7 +61,48 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     cut = [],
     rim = [],
     west = []
-  const across = terrain.plan ? 244 : 176
+  const across = 136
+  const pinX = hole.pin.x
+  const pinZ = hole.pin.z
+  const teeZ = hole.tee.z
+  // H10: Derive exact playable green footprint bounds from terrain.greenRadius (including offset
+  // greens like Stormbreak Cove) rather than assuming symmetry around pinX/pinZ.
+  let gMinX = pinX - 16
+  let gMaxX = pinX + 16
+  let gMinZ = pinZ - 16
+  let gMaxZ = pinZ + 16
+  for (let gz = pinZ - 44; gz <= pinZ + 44; gz += 1) {
+    for (let gx = pinX - 44; gx <= pinX + 44; gx += 1) {
+      if (greenRadius(gx, gz) <= 1.15) {
+        if (gx < gMinX) gMinX = gx
+        if (gx > gMaxX) gMaxX = gx
+        if (gz < gMinZ) gMinZ = gz
+        if (gz > gMaxZ) gMaxZ = gz
+      }
+    }
+  }
+  const greenLo = gMinX - 3
+  const greenHi = gMaxX + 3
+  const greenZMin = gMinZ - 3
+  const greenZMax = gMaxZ + 3
+  const bunkerBands = hole.bunkers.map((b) => [b.z - b.rz - 4, b.z + b.rz + 4])
+  const rowCountRef = { count: 0 }
+
+  function rowSpacing(z, slope) {
+    // Keep the complete playable green footprint and collar at tight 0.29 yd longitudinal spacing.
+    if (z >= greenZMin && z <= greenZMax) return 0.29
+    if (z >= greenZMin - 8 && z <= greenZMax + 8) return 0.72
+    if (Math.abs(z - teeZ) <= 16) return 1.1
+    for (const [bMin, bMax] of bunkerBands) {
+      if (z >= bMin && z <= bMax) return 1.1
+    }
+    // Far behind the tee or well beyond the pin: coarser sampling.
+    if (z > teeZ + 22 || z < greenZMin - 24) return 3.6
+    // Sharp coastline inlets stay dense so cliff corners do not round off.
+    if (slope > 0.75) return 1.2
+    return 2.2
+  }
+
   function row(z) {
     const x = terrain.edge.shoreAt(z)
     const left = terrain.edge.westAt?.(z) ?? -240
@@ -25,11 +110,32 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     const width = Math.min(82, 240 + x)
     const base = pos.length / 3
     rim.push([x, height(x, z), z])
+    const zOutsideGreen = z < greenZMin ? greenZMin - z : z > greenZMax ? z - greenZMax : 0
+    const greenFocus = 1 - smoothstep(0, 18, zOutsideGreen)
+    let corLo = x - width
+    let corHi = x
+    if (terrain.plan) {
+      const strip = terrain.plan.at(-z)
+      corLo = strip.x - strip.w - 22
+      corHi = strip.x + strip.w + 22
+      if (Math.abs(z - teeZ) <= 18) {
+        corLo = Math.min(corLo, hole.tee.x - 16)
+        corHi = Math.max(corHi, hole.tee.x + 16)
+      }
+      if (x - corHi < 28) corHi = x
+    }
+    const focusLo = corLo + (greenLo - corLo) * greenFocus
+    const focusHi = corHi + (greenHi - corHi) * greenFocus
+    const midFrac = 0.7 + 0.19 * greenFocus
     for (let i = 0; i <= across; i++) {
       const u = i / across
-      const px = terrain.plan
-        ? Math.max(left, x - (x - left) * u)
-        : x - width * u - (240 + x - width) * u ** 6
+      const basePx = terrain.plan
+        ? Math.max(left, sampleAcross(u, left, x, focusLo, focusHi, midFrac))
+        : greenFocus > 0
+          ? (1 - greenFocus) * (x - width * u - (240 + x - width) * u ** 6) +
+            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.89))
+          : x - width * u - (240 + x - width) * u ** 6
+      const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)
       pos.push(px, y, z)
       cut.push(
@@ -44,18 +150,42 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
         faces.push(a, b, a - 1, a - 1, b, b - 1)
       }
     }
+    rowCountRef.count++
   }
+
   for (let i = 1; i < stations.length; i++) {
     const [n, x] = stations[i - 1],
       [end, to] = stations[i]
-    const count = Math.ceil(Math.hypot(end - n, to - x) / 0.54)
-    for (let j = 0; j < count; j++) row(-n - ((end - n) * j) / count)
+    const dz = end - n
+    const dx = to - x
+    const segLen = Math.hypot(dz, dx)
+    const slope = Math.abs(dx) / Math.max(0.5, Math.abs(dz))
+    if (segLen < 1e-4) continue
+    let s = 0
+    while (s < segLen) {
+      const frac = s / segLen
+      const z = -n - dz * frac
+      row(z)
+      const step = rowSpacing(z, slope)
+      s += step
+    }
   }
-  const ground = geometry(pos, faces)
-  ground.setAttribute('cut', new T.Float32BufferAttribute(cut, 4))
+  if (stations.length) {
+    const [end] = stations.at(-1)
+    row(-end)
+  }
+
+  // Compute seamless vertex normals once on the continuous surface before chunking.
+  const fullGround = geometry(pos, faces)
+  const fullNormals = fullGround.attributes.normal.array
+
+  // Integrate directional shadow sampling directly into the terrain shader so we
+  // never have to submit the entire terrain mesh a second time with ShadowMaterial.
   const grassMat = new T.ShaderMaterial({
+    lights: true,
     defines: puttingLab ? { PUTTING_LAB: 1 } : {},
     uniforms: {
+      ...T.UniformsUtils.clone(T.UniformsLib.lights),
       clock,
       hayfield: { value: hole.layout === 'hayfield' },
       woodland: { value: hole.layout === 'blowdown' },
@@ -65,14 +195,27 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       grass: { value: grass },
     },
     vertexShader: `
+      #include <common>
+      #include <shadowmap_pars_vertex>
       attribute vec4 cut;
       varying vec3 p, norm;
       varying vec4 mask;
       void main(){
         p=position; norm=normal; mask=cut;
-        gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
+        vec3 transformed=position;
+        vec3 transformedNormal=normalMatrix*normal;
+        vec4 worldPosition=modelMatrix*vec4(transformed,1.);
+        #include <shadowmap_vertex>
+        gl_Position=projectionMatrix*viewMatrix*worldPosition;
       }`,
     fragmentShader:
+      `
+      #include <common>
+      #include <packing>
+      #include <lights_pars_begin>
+      #include <shadowmap_pars_fragment>
+      #include <shadowmask_pars_fragment>
+      ` +
       grain +
       `
       uniform bool woodland; uniform bool marsh; uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
@@ -153,37 +296,73 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
           vec3 granite=mix(vec3(.22,.24,.26),vec3(.76,.62,.48),sun*.58+strata*.3);
           col=mix(col,granite*(.9+.22*fleck-.23*split),1.-smoothstep(.49,.8,norm.y));
         }
-        gl_FragColor=vec4(haze(col,d),1.);
+        vec3 outCol=haze(col,d);
+        #ifdef USE_SHADOWMAP
+          float shadowFactor=1.-getShadowMask();
+          outCol=mix(outCol,vec3(.0627,.1569,.2275),.49*shadowFactor);
+        #endif
+        gl_FragColor=vec4(outCol,1.);
       }`,
   })
-  addMesh(world, ground, grassMat)
-  const shadows = new T.ShadowMaterial({
-    color: '#10283a',
-    opacity: 0.49,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-    depthWrite: false,
-  })
-  addMesh(world, ground, shadows).receiveShadow = true
+
+  // Split into contiguous Z-band chunks sharing boundary rows (zero seams, full frustum culling).
+  const stride = across + 1
+  const totalRows = rowCountRef.count
+  const chunkRows = 40
+  for (let startRow = 0; startRow < totalRows - 1; startRow += chunkRows) {
+    const endRow = Math.min(totalRows - 1, startRow + chunkRows)
+    const rowsInChunk = endRow - startRow + 1
+    const vStart = startRow * stride
+    const vCount = rowsInChunk * stride
+    const chunkPos = new Float32Array(pos.slice(vStart * 3, (vStart + vCount) * 3))
+    const chunkNorm = new Float32Array(fullNormals.slice(vStart * 3, (vStart + vCount) * 3))
+    const chunkCut = new Float32Array(cut.slice(vStart * 4, (vStart + vCount) * 4))
+    const chunkFaces = []
+    for (let r = 1; r < rowsInChunk; r++) {
+      const base = r * stride
+      for (let i = 1; i <= across; i++) {
+        const a = base + i,
+          b = a - stride
+        chunkFaces.push(a, b, a - 1, a - 1, b, b - 1)
+      }
+    }
+    const g = new T.BufferGeometry()
+    g.setAttribute('position', new T.BufferAttribute(chunkPos, 3))
+    g.setAttribute('normal', new T.BufferAttribute(chunkNorm, 3))
+    g.setAttribute('cut', new T.BufferAttribute(chunkCut, 4))
+    g.setIndex(chunkFaces)
+    g.computeBoundingSphere()
+    g.computeBoundingBox()
+    const mesh = addMesh(world, g, grassMat)
+    mesh.receiveShadow = true
+  }
+  fullGround.dispose()
   return west.length ? rim.concat(west.reverse()) : rim
 }
 
 export function granite(world, rim, chart, stacks, plan, clock) {
   const r = random(708)
-  const pos = [],
-    faces = [],
-    tint = []
-  const point = (x, y, z, c) => {
-    pos.push(x, y, z)
-    tint.push(c)
+  const buckets = new Map()
+  const getBucket = (z) => {
+    const key = Math.floor(z / 75)
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = { pos: [], faces: [], shade: [] }
+      buckets.set(key, bucket)
+    }
+    return bucket
   }
-  const join = (a, b, c, d) => faces.push(a, b, d, b, c, d)
+  const addPoint = (b, x, y, z, c) => {
+    b.pos.push(x, y, z)
+    b.shade.push(c)
+  }
+  const joinIn = (b, a, bb, c, d) => b.faces.push(a, bb, d, bb, c, d)
   // Jointed reef. Each block has a tilted cap, a chipped upper bevel and
   // a dark, undercut base. Clusters share the strike of the bedrock.
   function block(x, y, z, w, h, d, angle = 0.45, tilt = 0.057) {
-    const n = 7,
-      base = pos.length / 3,
+    const bucket = getBucket(z)
+    const n = 6,
+      base = bucket.pos.length / 3,
       shade = 0.7 + r() * 0.48,
       offset = r() * 0.44
     const edges = Array.from({ length: n }, (_, i) => {
@@ -201,29 +380,38 @@ export function granite(world, rim, chart, stacks, plan, clock) {
         const [dx, dz, slope] = edges[i],
           scale = [1.13, 1, 0.68 + r() * 0.25][j]
         const yy = [y - h, y - h * (0.07 + r() * 0.18) + slope, y + slope][j]
-        point(x + dx * scale + (j - 2) * h * tilt, yy, z + dz * scale, shade * (j === 2 ? 1.15 : 1))
+        addPoint(
+          bucket,
+          x + dx * scale + (j - 2) * h * tilt,
+          yy,
+          z + dz * scale,
+          shade * (j === 2 ? 1.15 : 1),
+        )
         const a = base + j * n + i,
-          b = base + j * n + ((i + 1) % n)
-        if (j) join(a, b, b - n, a - n)
-        if (j === 0 && y - h > 0 && i > 0 && i < n - 1) faces.push(base, b, a)
-        if (j === 2 && i > 0 && i < n - 1) faces.push(base + 2 * n, a, b)
+          bb = base + j * n + ((i + 1) % n)
+        if (j) joinIn(bucket, a, bb, bb - n, a - n)
+        if (j === 0 && y - h > 0 && i > 0 && i < n - 1) bucket.faces.push(base, bb, a)
+        if (j === 2 && i > 0 && i < n - 1) bucket.faces.push(base + 2 * n, a, bb)
       }
     }
     if (y - h < 0.5) chart.mark(x, z, Math.max(w, d))
   }
-  // Continuous dark backing between the stepped faces.
-  let along = 0,
-    previous = 0
+  // Continuous dark backing between the stepped faces, placed in the segment's Z-band.
+  let along = 0
   rim.forEach(([x, y, z], i) => {
-    const a = pos.length / 3
-    point(x, y, z, 0.66)
-    point(x + 0.12, y - 1, z, 0.72)
-    point(x + 1, -2, z, 0.55)
     if (!i) return
-    join(previous, previous + 1, a + 1, a)
-    join(previous + 1, previous + 2, a + 2, a + 1)
-    previous = a
-    const [xx, , zz] = rim[i - 1]
+    const [xx, yy, zz] = rim[i - 1]
+    const bucket = getBucket((z + zz) * 0.5)
+    const p = bucket.pos.length / 3
+    addPoint(bucket, xx, yy, zz, 0.66)
+    addPoint(bucket, xx + 0.12, yy - 1, zz, 0.72)
+    addPoint(bucket, xx + 1, -2, zz, 0.55)
+    const a = p + 3
+    addPoint(bucket, x, y, z, 0.66)
+    addPoint(bucket, x + 0.12, y - 1, z, 0.72)
+    addPoint(bucket, x + 1, -2, z, 0.55)
+    joinIn(bucket, p, p + 1, a + 1, a)
+    joinIn(bucket, p + 1, p + 2, a + 2, a + 1)
     along += Math.hypot(xx - x, zz - z)
     if (along < 1.25) return
     along = 0
@@ -346,15 +534,10 @@ export function granite(world, rim, chart, stacks, plan, clock) {
         )
       }
   }
-  const g = geometry(pos, faces)
-  g.setAttribute('shade', new T.Float32BufferAttribute(tint, 1))
-  addMesh(
-    world,
-    g,
-    new T.ShaderMaterial({
-      side: T.DoubleSide,
-      uniforms: { t: clock, slot: { value: new T.Vector2(...(plan?.impact ?? [5000, 5000])) } },
-      vertexShader: `
+  const graniteMat = new T.ShaderMaterial({
+    side: T.DoubleSide,
+    uniforms: { t: clock, slot: { value: new T.Vector2(...(plan?.impact ?? [5000, 5000])) } },
+    vertexShader: `
       attribute float shade;
       varying float tint;
       varying vec3 p;
@@ -362,9 +545,9 @@ export function granite(world, rim, chart, stacks, plan, clock) {
         p=position; tint=shade;
         gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);
       }`,
-      fragmentShader:
-        grain +
-        `
+    fragmentShader:
+      grain +
+      `
       varying float tint;
       varying vec3 p;
       uniform float t;
@@ -397,6 +580,6 @@ export function granite(world, rim, chart, stacks, plan, clock) {
         col=mix(col,vec3(.87,.96,1.),spray*smoothstep(.34,.84,stream+.23*grit));
         gl_FragColor=vec4(haze(col,distance(p,cameraPosition)),1.);
       }`,
-    }),
-  )
+  })
+  addChunked(world, buckets, graniteMat)
 }

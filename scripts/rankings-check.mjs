@@ -60,7 +60,7 @@ try {
   await page.getByText('RANKED ROUND', { exact: true }).waitFor()
   assert.equal(await page.textContent('#courseLabel'), 'COASTAL NINE')
   await page.click('#exitGame')
-  assert.match(await page.textContent('#modalBody'), /can’t be resumed/)
+  assert.match(await page.textContent('#modalBody'), /No strokes recorded yet/)
   assert.ok(await page.locator('#modal.club-dialog').isVisible())
   await page.keyboard.press('Escape')
   await page.locator('#modal').waitFor({ state: 'hidden' })
@@ -89,6 +89,13 @@ try {
     assert.ok(await page.locator('#board').isHidden())
     assert.deepEqual(starts, [])
     await page.click('#courseRoutes button[value=' + id + ']')
+    if (id === 'stock') {
+      // Coastal Nine already has an active ranked round from earlier in this session;
+      // server-enforced active-round protection opens the board to Resume or confirm discard.
+      await page.getByRole('button', { name: 'Resume ranked round' }).waitFor({ state: 'visible' })
+      assert.equal(await page.locator('#rankDiscard').isVisible(), true)
+      await page.click('#rankStart')
+    }
     await page.getByText('RANKED ROUND', { exact: true }).waitFor()
     assert.deepEqual(starts, ['/api/rankings/' + id + '/start'])
     assert.equal((await page.textContent('#holeStats')).split('  ·  ')[0], 'HOLE ' + section)

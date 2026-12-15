@@ -114,7 +114,9 @@ test('hole boards verify strokes, share physical holes, and retain only their hi
 
   const { token } = trailing
   const { ticket: stale } = await api('full/start', { body: {}, token })
-  const { ticket, winds } = await api('full/start', { body: {}, token })
+  // B3: Normal start while an active round exists returns 409; explicit discardTicket replaces it.
+  await api('full/start', { body: {}, token, status: 409 })
+  const { ticket, winds } = await api('full/start', { body: { discardTicket: stale }, token })
   const approach = { aim: -0.01, club: 1, power: 0.79, timing: 0 }
   const putt = { aim: 2.239, club: 5, power: 0.06, timing: 0 }
   const lowClip = { aim: 0, club: 1, power: 0.78, timing: 0 }
@@ -125,19 +127,33 @@ test('hole boards verify strokes, share physical holes, and retain only their hi
   await api('full/hole', { token, body: { ...body, shots: [...body.shots, bump] }, status: 422 })
   await api('full/hole', { token, body: { ...body, index: { toString: 'bad' } }, status: 404 })
   assert.equal((await api('full/hole', { token, body })).personal.score, 2)
-  const worse = await api('full/hole', { token, body: { ...body, shots: [lowClip, ...Array(11).fill(bump)] } })
+  // B1: Conflicting shots for an already-accepted hole on the same ticket are rejected.
+  await api('full/hole', { token, body: { ...body, shots: [lowClip, ...Array(11).fill(bump)] }, status: 409 })
+  // H1: Skipping ahead out of order on an active round is rejected.
+  await api('full/hole', { token, body: { ...body, index: 9, shots: Array(12).fill(bump) }, status: 409 })
+  // A worse score on a new round does not overwrite the better personal hole record or clip.
+  const { ticket: nextTicket } = await api('full/start', { body: { discardTicket: ticket }, token })
+  const worse = await api('full/hole', {
+    token,
+    body: { ticket: nextTicket, index: 0, shots: [lowClip, ...Array(11).fill(bump)] },
+  })
   assert.equal(worse.personal.score, 2)
   assert.equal(worse.counts[12], 5)
   assert.deepEqual(worse.rows.map(({ rank }) => rank), [1, 2, 2, 2, 2])
-  const back = await api('full/hole', { token, body: { ...body, index: 9, shots: Array(12).fill(bump) } })
+  // Back-nine route shares physical hole 9 with full Tideline.
+  const { ticket: backTicket } = await api('back/start', { body: {}, token })
+  const back = await api('back/hole', { token, body: { ticket: backTicket, index: 0, shots: Array(12).fill(bump) } })
   assert.equal(back.personal.score, 12)
-  assert.deepEqual((await api('back/hole?index=0')).rows, back.rows)
+  assert.deepEqual((await api('full/hole?index=9')).rows, back.rows)
   assert.deepEqual((await api('stock/hole?index=0')).rows, [])
 
   await host.close()
   host = server()
   url = await host.listen()
-  assert.deepEqual(await api(board, { token }), worse)
+  const persisted = await api(board, { token })
+  assert.deepEqual(persisted.rows, worse.rows)
+  assert.deepEqual(persisted.counts, worse.counts)
+  assert.deepEqual(persisted.personal, worse.personal)
   const clipCourse = { holes: [tideline.holes[0]] }
   const shot = takeShot(clipCourse, { ...newRound(clipCourse), wind: winds[0] }, approach)
   assert.deepEqual(await api('top-shots'), [

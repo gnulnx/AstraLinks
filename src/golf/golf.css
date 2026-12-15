@@ -886,3 +886,48 @@ th {
   .replay-title strong { font-size: 21px; }
 }
 #game.broadcasting #broadcast { visibility: visible; }
+#perfHud {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  z-index: 3;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 4px 10px;
+  background: #0d2621eb;
+  border: 1px solid var(--brass);
+  color: var(--cream);
+  font: 11px/1.2 var(--mono);
+  white-space: nowrap;
+  max-width: 92vw;
+  overflow: hidden;
+}
+#perfHud .perf-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#game #perfHud button {
+  pointer-events: auto;
+  padding: 2px 6px;
+  border: 1px solid var(--rule);
+  font: 600 11px/1.2 var(--mono);
+  color: var(--brass);
+}
+#game #perfHud button:hover {
+  color: var(--cream);
+  border-color: var(--brass);
+}
+@media (max-width: 720px) {
+  #perfHud {
+    left: 8px;
+    top: 136px;
+    transform: none;
+    max-width: calc(100vw - 164px);
+    font-size: 10px;
+    gap: 5px;
+    padding: 3px 6px;
+  }
+}
