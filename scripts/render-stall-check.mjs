@@ -14,6 +14,50 @@ const browser = await chromium.launch({
   args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
 })
 
+async function waitForPowerReady(page) {
+  // Wait for two painted rAF ticks while in power phase (matching a real player watching the
+  // power meter move on screen) so any pre-swing SwiftShader frame has drained and swing-guard
+  // is actively protecting the meter before Click 2 starts the 530ms downswing.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const meterEl = document.getElementById('swingMeter')
+        let ticks = 0
+        const deadline = performance.now() + 3000
+        function step(t) {
+          if (meterEl.dataset.phase === 'power') {
+            ticks++
+            if (ticks >= 2) return resolve()
+          }
+          if (t >= deadline) return resolve()
+          requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+  )
+}
+
+async function waitForSettledRaf(page) {
+  // Let any in-flight pre-swing SwiftShader frame finish before starting a timed hold/release check
+  // so slow 2-vCPU CI runners do not burn the power/strike timeout waiting on an earlier tee frame.
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        let prev = performance.now()
+        let fast = 0
+        const deadline = prev + 4000
+        function step(t) {
+          if (t - prev < 120) fast++
+          else fast = 0
+          prev = t
+          if (fast >= 2 || t >= deadline) return resolve()
+          requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+  )
+}
+
 async function measureHole(context, layout, maxTris) {
   const page = await context.newPage()
   page.setDefaultTimeout(30000)
@@ -63,6 +107,7 @@ async function measureHole(context, layout, maxTris) {
     assert.equal(teeSnap.hole?.layout, layout)
 
     // 3. Real pointer hold/release + visible painted rAF meter geometry during downswing (M8)
+    await waitForSettledRaf(page)
     const swingBox = await page.locator('#swing').boundingBox()
     assert.ok(swingBox, 'Swing button must be visible')
     const sx = swingBox.x + swingBox.width / 2
@@ -78,6 +123,7 @@ async function measureHole(context, layout, maxTris) {
     const phaseAfterRelease = await page.locator('#swingMeter').getAttribute('data-phase')
     assert.equal(phaseWhileHeld, 'power', 'Holding pointer must stay in power phase')
     assert.equal(phaseAfterRelease, 'power', 'Releasing pointer must never trigger power/strike')
+    await waitForPowerReady(page)
 
     // Start painted-frame rAF observer measuring actual layout geometry of #swingNeedle
     const paintPromise = page.evaluate(() => {
@@ -144,9 +190,11 @@ async function measureHole(context, layout, maxTris) {
 
     // H13: Prove actual browser compositor frame presentation under SwiftShader by taking two real
     // #swingMeter PNG screenshots during a live stressed downswing sweep and asserting pixels change.
+    await waitForSettledRaf(page)
     await page.mouse.down()
     await page.mouse.up()
-    await page.waitForTimeout(300)
+    await waitForPowerReady(page)
+    await page.waitForTimeout(220)
     await page.mouse.down()
     await page.mouse.up()
     await page.waitForFunction(
@@ -197,6 +245,7 @@ async function measureHole(context, layout, maxTris) {
     await page.locator('#clubList button').last().click()
     await page.locator('#clubList').waitFor({ state: 'hidden' })
     await page.locator('#swing').focus()
+    await waitForSettledRaf(page)
 
     await page.keyboard.down('Space')
     await page.waitForTimeout(160)
@@ -209,6 +258,7 @@ async function measureHole(context, layout, maxTris) {
       'power',
       'Releasing Space must never advance swing phase',
     )
+    await waitForPowerReady(page)
 
     // H13: Trigger real Space strike right as the needle enters the green target zone (~20%),
     // and assert tight needle correlation (14%–26%) within the usable strike window!
@@ -293,8 +343,10 @@ async function measureHole(context, layout, maxTris) {
         btn.addEventListener('pointerdown', onDown, true)
       })
     })
+    await waitForSettledRaf(page)
     await page.touchscreen.tap(tx, ty)
-    await page.waitForTimeout(240)
+    await waitForPowerReady(page)
+    await page.waitForTimeout(180)
     assert.equal(await page.locator('#swingMeter').getAttribute('data-phase'), 'power')
     await page.touchscreen.tap(tx, ty)
     await page.waitForFunction(
