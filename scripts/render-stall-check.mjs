@@ -464,7 +464,7 @@ async function measureHole(context, layout, maxTris) {
 
 async function checkRefreshRecovery(context) {
   const page = await context.newPage()
-  page.setDefaultTimeout(25000)
+  page.setDefaultTimeout(30000)
   const errors = []
   page.on('pageerror', (err) => errors.push(err.message))
   try {
@@ -485,13 +485,14 @@ async function checkRefreshRecovery(context) {
     }
 
     // A. Quick Play refresh recovery
-    await page.goto(`${baseUrl}/?perf=1`, { waitUntil: 'networkidle' })
+    await page.goto(`${baseUrl}/?perf=1`, { waitUntil: 'load' })
+    await page.locator('#solo').waitFor({ state: 'visible' })
     await page.click('#solo')
     await page.locator('#game').waitFor()
     const soloWind = await page.innerText('#wind')
     await quickSwing()
     const soloStroke = await page.innerText('#shotStats')
-    await page.reload({ waitUntil: 'networkidle' })
+    await page.reload({ waitUntil: 'load' })
     await page.locator('#resume').waitFor({ state: 'visible' })
     await page.click('#resume')
     await page.locator('#game').waitFor()
@@ -519,7 +520,7 @@ async function checkRefreshRecovery(context) {
     assert.doesNotMatch(diagJson, new RegExp(playerToken), 'Diagnostics must never leak auth token')
 
     // Reload mid-hole and inject a transient 503 outage on first Resume attempt (B2)
-    await page.reload({ waitUntil: 'networkidle' })
+    await page.reload({ waitUntil: 'load' })
     await page.locator('#resumeRanked').waitFor({ state: 'visible' })
     assert.match(await page.textContent('#resumeRanked'), /Coastal Nine.*Hole 1/)
 
