@@ -1050,6 +1050,7 @@ $('resumeRanked').onclick = async () => {
   try {
     const resumed = await openBoard.resume(saved.id, () => gen === launchGeneration)
     if (resumed) $('message').textContent = ''
+    else if (gen === launchGeneration) $('message').textContent = 'Round changed. Try Resume again.'
   } catch (err) {
     if (gen !== launchGeneration) return
     // B2: Preserve local save on transient/recoverable failures so the player can retry.
