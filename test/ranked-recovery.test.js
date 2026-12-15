@@ -1014,6 +1014,69 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   assert.ok(quotaGame && quotaGame.ticket === 'ticket-quota-ok')
   assert.match(quotaGame.storageWarning || '', /could not save locally/i)
 
+  // B5 Review 7 (a): Delayed start after an account switch MUST use the PRE-REQUEST snapshot for verifiedPlayer,
+  // never reading a newer replacement ticket created while /start was in flight!
+  const acctSwitchStorage = memoryStorage()
+  let releaseDelayedSwitchStart
+  const delayedSwitchStart = executeRankedStart('stock', {
+    storage: acctSwitchStorage,
+    playerName: 'TesterAlice', // caller still thinks it's Alice, token was switched to Bob
+    request: () => new Promise((r) => { releaseDelayedSwitchStart = r }),
+  })
+  // While delayedSwitchStart is in flight, Bob creates a newer replacement round and saves 2 shots
+  const bobNewerRound = {
+    id: 'stock',
+    ticket: 'ticket-bob-newer',
+    player: 'TesterBob',
+    winds: started2.winds,
+    shots: [bump, bump],
+    ackedHoles: 0,
+  }
+  assert.equal(saveRanked(bobNewerRound, { storage: acctSwitchStorage }), true)
+  // Now the delayed start resolves returning verifiedPlayer = TesterBob with stale 0-shot ticket
+  releaseDelayedSwitchStart({ id: 'stock', ticket: 'ticket-bob-stale', winds: started2.winds, name: 'TesterBob' })
+  assert.equal(await delayedSwitchStart, null, 'delayed start after account switch must abort without erasing Bob newer save')
+  assert.equal(savedRanked('stock', { storage: acctSwitchStorage, player: 'TesterBob' })?.ticket, 'ticket-bob-newer')
+  assert.equal(savedRanked('stock', { storage: acctSwitchStorage, player: 'TesterBob' })?.shots.length, 2)
+
+  // B5 Review 7 (b): Delayed resume on the same account MUST reconcile against the LATEST live local save
+  // (not stale preLocal captured before await), AND divergent same-ticket saves MUST be rejected by saveRanked!
+  const liveResumeStorage = memoryStorage()
+  const ticketLive = 'ticket-live-resume'
+  let releaseLiveResume
+  const pendingLiveResume = executeRankedResume('stock', {
+    storage: liveResumeStorage,
+    expectedPlayer: 'TesterBob',
+    request: () => new Promise((r) => { releaseLiveResume = r }),
+  })
+  // While resume is in flight, 2 shots are saved locally on the same ticket
+  const liveGame = {
+    id: 'stock',
+    ticket: ticketLive,
+    player: 'TesterBob',
+    winds: started2.winds,
+    shots: [bump, bump],
+    ackedHoles: 0,
+  }
+  assert.equal(saveRanked(liveGame, { storage: liveResumeStorage }), true)
+  releaseLiveResume({ id: 'stock', ticket: ticketLive, winds: started2.winds, completedHoles: 0, shots: [], name: 'TesterBob' })
+  const restoredLive = await pendingLiveResume
+  assert.ok(restoredLive && restoredLive.game.shots.length === 2, 'delayed resume must preserve shots saved while in flight')
+  // Even if an obsolete 0-shot object tries to save 2 divergent shots on the same ticket, saveRanked MUST reject it!
+  const divergentSameTicket = {
+    id: 'stock',
+    ticket: ticketLive,
+    player: 'TesterBob',
+    winds: started2.winds,
+    shots: [{ ...bump, aim: 0.4 }, { ...bump, aim: 0.5 }],
+    ackedHoles: 0,
+  }
+  assert.equal(saveRanked(divergentSameTicket, { storage: liveResumeStorage }), false)
+  assert.deepEqual(
+    savedRanked('stock', { storage: liveResumeStorage, player: 'TesterBob' })?.shots.map((s) => s.aim),
+    [0, 0],
+  )
+
   clearPendingRecovery()
   resetTokenMemory()
 })

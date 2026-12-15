@@ -253,6 +253,22 @@ export function rankedSlotTicket(courseId, { storage, now = Date.now(), player =
   return findSlot(map, courseId, player, now)?.entry.ticket || null
 }
 
+// B5: Snapshot every valid per-player slot ticket for a course BEFORE an async /start request
+// so ownership validation never reads a ticket created while the request was in flight.
+export function rankedSlotTickets(courseId, { storage, now = Date.now() } = {}) {
+  const out = Object.create(null)
+  if (!courseId) return out
+  const map = readRankedMap(storage)
+  for (const [k, entry] of Object.entries(map)) {
+    if (entryCourseId(k, entry) !== courseId) continue
+    if (!entry || typeof entry.ticket !== 'string' || !entry.ticket) continue
+    if (Number.isFinite(entry.savedAt) && now - entry.savedAt > RANKED_MAX_AGE_MS) continue
+    const owner = typeof entry.player === 'string' && entry.player ? entry.player : ''
+    out[owner] = entry.ticket
+  }
+  return out
+}
+
 // B5: Immediately establish per-player ownership of a course's local ranked slot on start/replacement
 // (even at 0 shots before the first stroke) without ever wiping existing shots on the same ticket,
 // and cleanly distinguishing ownership conflicts from storage quota failures.
@@ -373,10 +389,16 @@ export function saveRanked(
   if (expectedTicket && existing && existing.ticket !== expectedTicket) return false
   let shots = ranked.shots.map(cleanShot)
   let ackedHoles = Number.isInteger(ranked.ackedHoles) ? ranked.ackedHoles : 0
-  // B5: Enforce monotonicity for same-ticket saves so older state never regresses newer progress.
+  // B5: Enforce prefix-consistent monotonicity for same-ticket saves so a stale or divergent
+  // history can never regress or overwrite newer shots on the same ticket.
   if (existing && existing.ticket === ranked.ticket) {
-    if (Array.isArray(existing.shots) && existing.shots.length > shots.length) {
-      shots = existing.shots
+    if (Array.isArray(existing.shots) && existing.shots.length > 0) {
+      if (shots.length >= existing.shots.length) {
+        if (!shotsMatchPrefix(shots, existing.shots)) return false
+      } else {
+        if (!shotsMatchPrefix(existing.shots, shots)) return false
+        shots = existing.shots
+      }
     }
     if (Number.isInteger(existing.ackedHoles) && existing.ackedHoles > ackedHoles) {
       ackedHoles = existing.ackedHoles
