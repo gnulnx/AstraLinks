@@ -43,14 +43,13 @@ async function waitForSettledRaf(page) {
   await page.evaluate(
     () =>
       new Promise((resolve) => {
-        let prev = performance.now()
-        let fast = 0
-        const deadline = prev + 4000
+        // Fast callbacks alone can coincide with a new, very expensive
+        // WebGL submission. Start the input in a real recovery/idle slot.
+        const deadline = performance.now() + 10000
         function step(t) {
-          if (t - prev < 120) fast++
-          else fast = 0
-          prev = t
-          if (fast >= 2 || t >= deadline) return resolve()
+          const frame = window.__astralinksPerf.snapshot().frames.at(-1)
+          if (frame?.skipped && frame.rafDt < 120 && performance.now() - t < 80) return resolve()
+          if (performance.now() >= deadline) return resolve()
           requestAnimationFrame(step)
         }
         requestAnimationFrame(step)
@@ -109,7 +108,6 @@ async function measureHole(context, layout, maxTris) {
     assert.equal(teeSnap.hole?.layout, layout)
 
     // 3. Real pointer hold/release + visible painted rAF meter geometry during downswing (M8)
-    await waitForSettledRaf(page)
     const swingBox = await page.locator('#swing').boundingBox()
     assert.ok(swingBox, 'Swing button must be visible')
     const sx = swingBox.x + swingBox.width / 2
@@ -117,6 +115,7 @@ async function measureHole(context, layout, maxTris) {
 
     // Hold pointerdown for 250ms then release: holding & releasing MUST NOT set power or strike.
     await page.mouse.move(sx, sy)
+    await waitForSettledRaf(page)
     await page.mouse.down()
     await page.waitForTimeout(250)
     const phaseWhileHeld = await page.locator('#swingMeter').getAttribute('data-phase')
@@ -206,8 +205,10 @@ async function measureHole(context, layout, maxTris) {
 
     // H13: Prove actual browser compositor frame presentation under SwiftShader by taking two real
     // #swingMeter PNG screenshots during a live stressed downswing sweep and asserting pixels change.
+    // A locator click waits for two more stable frames and can miss the
+    // idle slot entirely. Use the same physical pointer as the hold test.
     await waitForSettledRaf(page)
-    await page.click('#swing')
+    await page.mouse.click(sx, sy)
     await waitForPowerReady(page)
     assert.equal(
       await page.locator('#swingMeter').getAttribute('data-phase'),
@@ -215,7 +216,7 @@ async function measureHole(context, layout, maxTris) {
       `${layout}: expected power phase before compositor screenshot strike`,
     )
     await page.waitForTimeout(200)
-    await page.click('#swing')
+    await page.mouse.click(sx, sy)
     await page.waitForFunction(
       () => document.getElementById('swingMeter').dataset.phase === 'strike',
       null,
