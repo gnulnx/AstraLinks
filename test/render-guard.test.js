@@ -58,52 +58,53 @@ test('single sharp stall mid-swing arms the swing guard immediately', () => {
   assert.equal(decision.reason, 'swing-guard')
 })
 
+function runLoop(guard, { steps, startAt = 1000, renderCost, rafMs = 16.7, force = false, interactive = true }) {
+  let t = startAt
+  let lastDt = rafMs
+  const submitTimes = []
+  let skipped = 0
+  if (interactive) guard.markInteractive(t)
+  for (let i = 0; i < steps; i++) {
+    guard.beginFrame(t, { swingActive: false, rafDelta: lastDt })
+    const dec = guard.shouldRender3D(t, { swingActive: false, animating: false, force })
+    if (dec.render) {
+      submitTimes.push(t)
+      guard.markRendered(t)
+      const cost = typeof renderCost === 'function' ? renderCost(submitTimes.length - 1) : renderCost
+      lastDt = cost
+      t += cost
+    } else {
+      skipped++
+      lastDt = rafMs
+      t += rafMs
+    }
+    if (interactive) guard.markInteractive(t)
+  }
+  return { t, submitTimes, skipped }
+}
+
 test('quality tiers step down under sustained load and upgrade only after hysteresis cooldown', () => {
   const guard = createRenderGuard({ warmupFrames: 0 })
-  let t = 1000
-  guard.markInteractive(t)
-
-  // 4 severe slow frames (100ms) -> downgrade high -> medium
-  for (let i = 0; i < 4; i++) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += 100
-  }
+  // Drive full shouldRender3D() loop under sustained 60ms renders -> downgrade high -> medium (stays medium)
+  let res = runLoop(guard, { steps: 18, startAt: 1000, renderCost: 60 })
   assert.equal(guard.tier().name, 'medium')
   assert.equal(guard.tier().maxPixelRatio, QUALITY_TIERS.medium.maxPixelRatio)
 
-  // 4 severe slow frames (160ms) -> downgrade medium -> low
-  for (let i = 0; i < 4; i++) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += 160
-  }
+  // Sustained 160ms renders -> downgrade medium -> low
+  res = runLoop(guard, { steps: 40, startAt: res.t, renderCost: 160 })
   assert.equal(guard.tier().name, 'low')
   assert.equal(guard.tier().shadows, false)
   assert.equal(guard.state().swingGuardArmed, true)
 
   // Brief healthy burst before cooldown (5000ms) must NOT oscillate back up.
-  for (let i = 0; i < 30; i++) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += 16.7
-  }
+  res = runLoop(guard, { steps: 40, startAt: res.t, renderCost: 16.7 })
   assert.equal(guard.tier().name, 'low')
 
-  // Wait past cooldown and feed sustained healthy frames -> upgrades cleanly one step at a time.
-  t += 5500
-  for (let i = 0; i < 26; i++) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += 16.7
-  }
+  // Wait past cooldown and feed sustained healthy frames through real loop -> upgrades cleanly one step at a time.
+  res = runLoop(guard, { steps: 140, startAt: res.t + 5500, renderCost: 16.7 })
   assert.equal(guard.tier().name, 'medium')
 
-  for (let i = 0; i < 26; i++) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += 16.7
-  }
+  res = runLoop(guard, { steps: 140, startAt: res.t, renderCost: 16.7 })
   assert.equal(guard.tier().name, 'high')
 })
 
@@ -131,16 +132,12 @@ test('idle frame throttling pauses unnecessary renders and wakes immediately on 
 
 test('triple-buffered periodic GPU stalls downgrade quality and arm swing guard', () => {
   const guard = createRenderGuard({ warmupFrames: 0 })
-  let t = 1000
-  guard.markInteractive(t)
-  // Pattern seen on Chromium SwiftShader / mobile GPUs: 2 queued 16.7ms frames then 1 backpressure stall
   const pattern = [16.7, 16.7, 240, 16.7, 16.7, 290, 16.7, 16.7, 310, 16.7, 16.7, 320]
-  for (const dt of pattern) {
-    guard.beginFrame(t)
-    guard.markRendered(t)
-    t += dt
-  }
-  guard.beginFrame(t)
+  runLoop(guard, {
+    steps: 80,
+    startAt: 1000,
+    renderCost: (idx) => pattern[idx % pattern.length],
+  })
   assert.equal(guard.tier().name, 'low')
   assert.equal(guard.state().swingGuardArmed, true)
 })
@@ -207,29 +204,32 @@ test('severe 350ms stalls reserve rendering-free rAF callbacks for DOM and input
   assert.equal(guard.state().swingGuardArmed, true)
 })
 
-test('warmup still enforces severe-stall recovery skips and coalesces forced redraws (H3, M6)', () => {
+test('warmup enforces both stall-recovery skips and 180ms cooldown deadline on high tier (H3, M6)', () => {
   const guard = createRenderGuard({ warmupFrames: 4 })
-  let t = 1000
-  guard.markInteractive(t)
-  // First warmup frame takes 500ms -> must reserve 2 stall-recovery rAF ticks even with force: true
-  guard.beginFrame(t, { rafDelta: 16.7 })
-  assert.equal(guard.shouldRender3D(t, { force: true }).render, true)
-  guard.markRendered(t)
-  t += 500
-  guard.beginFrame(t, { rafDelta: 500 })
-  const skip1 = guard.shouldRender3D(t, { force: true })
-  assert.equal(skip1.render, false)
-  assert.equal(skip1.reason, 'stall-recovery')
-  t += 16.7
-  guard.beginFrame(t, { rafDelta: 16.7 })
-  const skip2 = guard.shouldRender3D(t, { force: true })
-  assert.equal(skip2.render, false)
-  assert.equal(skip2.reason, 'stall-recovery')
+  const { submitTimes, skipped } = runLoop(guard, {
+    steps: 40,
+    startAt: 1000,
+    renderCost: 500,
+    force: true,
+  })
+  // Even on high tier during warmup, a 500ms render at t=1000 completes at 1500 and must
+  // honor the full 180ms recovery deadline (next submission >= 1680ms, NOT 1533ms)!
+  assert.ok(submitTimes.length >= 3)
+  assert.ok(
+    submitTimes[1] - submitTimes[0] >= 500 + 180 - 1,
+    `expected >=680ms between warmup 500ms submissions, got ${submitTimes[1] - submitTimes[0]}ms`,
+  )
+  assert.ok(
+    submitTimes[2] - submitTimes[1] >= 500 + 180 - 1,
+    `expected >=680ms between second warmup 500ms submissions, got ${submitTimes[2] - submitTimes[1]}ms`,
+  )
+  assert.ok(skipped >= 20, 'expected substantial skipped recovery frames during 500ms stalls, got ' + skipped)
 
   // M6: clearPendingRender prevents mode/replay boundary gap from polluting cycle measurement
-  guard.markRendered(t + 16.7)
-  guard.clearPendingRender()
-  const afterBoundary = guard.beginFrame(t + 900, { rafDelta: 16.7 })
+  const boundaryGuard = createRenderGuard({ warmupFrames: 0 })
+  boundaryGuard.markRendered(1000)
+  boundaryGuard.clearPendingRender()
+  const afterBoundary = boundaryGuard.beginFrame(1900, { rafDelta: 16.7 })
   assert.equal(afterBoundary.measuredCycleMs, null)
 })
 

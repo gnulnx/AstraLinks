@@ -80,7 +80,11 @@ test('all 18 Tideline greens full footprints and perimeter fixtures match physic
   // plus all 7 Review 2 regression perimeter coordinates across all 18 official Tideline holes.
   const regressionFixtures = {
     'Stormbreak Cove': [[-27.8, -150]],
-    'The Looking Glass': [[21.85, -198.65]],
+    'The Looking Glass': [
+      [21.85, -198.65],
+      [21.9, -198.4],
+      [21.95, -198.2],
+    ],
     'The Kettle': [[2.3, -178.4]],
     'Quarry Road': [[-31, -390.25]],
     'Keeper’s Back': [[45.65, -337]],

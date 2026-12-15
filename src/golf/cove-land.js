@@ -61,7 +61,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     cut = [],
     rim = [],
     west = []
-  const across = 128
+  const across = 136
   const pinX = hole.pin.x
   const pinZ = hole.pin.z
   const teeZ = hole.tee.z
@@ -89,8 +89,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   const rowCountRef = { count: 0 }
 
   function rowSpacing(z, slope) {
-    // Keep the complete playable green footprint and collar at tight 0.34 yd longitudinal spacing.
-    if (z >= greenZMin && z <= greenZMax) return 0.34
+    // Keep the complete playable green footprint and collar at tight 0.29 yd longitudinal spacing.
+    if (z >= greenZMin && z <= greenZMax) return 0.29
     if (z >= greenZMin - 8 && z <= greenZMax + 8) return 0.72
     if (Math.abs(z - teeZ) <= 16) return 1.1
     for (const [bMin, bMax] of bunkerBands) {
@@ -126,14 +126,14 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     }
     const focusLo = corLo + (greenLo - corLo) * greenFocus
     const focusHi = corHi + (greenHi - corHi) * greenFocus
-    const midFrac = 0.7 + 0.18 * greenFocus
+    const midFrac = 0.7 + 0.19 * greenFocus
     for (let i = 0; i <= across; i++) {
       const u = i / across
       const basePx = terrain.plan
         ? Math.max(left, sampleAcross(u, left, x, focusLo, focusHi, midFrac))
         : greenFocus > 0
           ? (1 - greenFocus) * (x - width * u - (240 + x - width) * u ** 6) +
-            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.88))
+            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.89))
           : x - width * u - (240 + x - width) * u ** 6
       const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)

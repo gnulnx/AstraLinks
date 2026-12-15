@@ -21,8 +21,30 @@ export function redactText(value, maxLen = 160) {
   return value.replace(SECRET_PATTERN, '[redacted]').slice(0, maxLen)
 }
 
-// Endpoint-specific query parameter validation: rejects hex tokens/codes even under
-// allowlisted parameter names, deduplicates keys, and caps output length.
+const KNOWN_COURSES = new Set(['tideline', 'back', 'full', 'stock', 'daily'])
+const KNOWN_PRACTICE = new Set([
+  'stormbreak',
+  'narrows',
+  'quarry',
+  'bog',
+  'kettle',
+  'hayfield',
+  'breakwater',
+  'keeper',
+  'home',
+  'landing',
+  'ebb',
+  'cathedral',
+  'whale',
+  'bellows',
+  'blowdown',
+  'staircase',
+  'glass',
+  'lastlight',
+])
+
+// Endpoint-specific query parameter validation: rejects hex tokens/codes and unknown IDs,
+// deduplicates keys, and caps output length (M7).
 function validQueryParam(pathname, key, value) {
   if (!value || SECRET_PATTERN.test(value)) {
     SECRET_PATTERN.lastIndex = 0
@@ -30,7 +52,8 @@ function validQueryParam(pathname, key, value) {
   }
   SECRET_PATTERN.lastIndex = 0
   if (key === 'index') return /^\/api\/rankings\/[a-z]+\/hole$/.test(pathname) && /^\d{1,3}$/.test(value)
-  if (key === 'course' || key === 'practice') return pathname === '/' && /^[a-z]{3,20}$/.test(value)
+  if (key === 'course') return pathname === '/' && KNOWN_COURSES.has(value)
+  if (key === 'practice') return pathname === '/' && KNOWN_PRACTICE.has(value)
   return false
 }
 

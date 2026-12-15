@@ -296,7 +296,9 @@ export function createRenderGuard(options = {}) {
       return { render: false, reason: 'stall-recovery' }
     }
     const activeTier = tier()
-    if (tierIndex < 2 && now < nextAllowedRenderAt) {
+    // H3: Honor severe-stall recovery deadlines on EVERY tier (including high-tier warmup),
+    // while keeping healthy frames unaffected (nextAllowedRenderAt only advances on stalls/degraded tiers).
+    if (now < nextAllowedRenderAt) {
       skippedFrames++
       return { render: false, reason: 'paced' }
     }

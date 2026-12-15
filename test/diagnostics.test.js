@@ -92,9 +92,11 @@ test('sanitizePath and redactText strip credentials, tokens, recovery codes, and
   assert.doesNotMatch(serialized, new RegExp(token))
   assert.doesNotMatch(serialized, new RegExp(recovery))
 
-  // M7: Reject secret/hex tokens even under allowlisted param names, after underscores, & cap repeated keys
+  // M7: Reject secret/hex tokens, unknown course/practice IDs, embedded hex after underscores, & cap repeated keys
   assert.equal(sanitizePath('/api/rankings/tideline/hole?index=' + recovery), '/api/rankings/tideline/hole')
   assert.equal(sanitizePath('/?course=' + recovery + '&practice=stormbreak'), '/?practice=stormbreak')
+  assert.equal(sanitizePath('/?course=arbitrarysecret&practice=notahole'), '/')
+  assert.equal(sanitizePath('/?course=tideline&practice=glass'), '/?course=tideline&practice=glass')
   assert.equal(sanitizePath('/other?index=3&course=tideline'), '/other')
   assert.equal(
     sanitizePath('/api/rankings/tideline/hole?index=1&index=2&index=3&index=4'),

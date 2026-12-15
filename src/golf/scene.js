@@ -680,6 +680,11 @@ export function createScene(canvas) {
       swingSettleUntil = Math.max(swingSettleUntil, nowMs + pendingSettleMs)
       pendingSettleMs = 0
     }
+    if (swingSettleUntil > 0 && nowMs >= swingSettleUntil) {
+      // M1: Guarantee one final settled shadow refresh even if skipped frames spanned the deadline.
+      shadowDirty = true
+      swingSettleUntil = 0
+    }
     wasSwinging = isSwinging
     if (renderer.shadowMap.enabled) {
       const bearingStep = quality.name === 'high' ? 12 : 6
