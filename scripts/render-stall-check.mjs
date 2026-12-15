@@ -128,7 +128,7 @@ async function measureHole(context, layout, maxTris) {
         requestAnimationFrame(tick)
       })
     })
-    // Tap to set power and enter strike phase
+    // Tap to set power and enter strike phase (unblocked rAF sweep measurement)
     await page.mouse.down()
     await page.mouse.up()
     const meter = await paintPromise
@@ -140,6 +140,30 @@ async function measureHole(context, layout, maxTris) {
     assert.ok(
       swingGuardSkipped >= 5,
       `${layout}: expected swing-guard to actually skip 3D frames during downswing, got ${swingGuardSkipped}`,
+    )
+
+    // H13: Prove actual browser compositor frame presentation under SwiftShader by taking two real
+    // #swingMeter PNG screenshots during a live stressed downswing sweep and asserting pixels change.
+    await page.mouse.down()
+    await page.mouse.up()
+    await page.waitForTimeout(300)
+    await page.mouse.down()
+    await page.mouse.up()
+    await page.waitForFunction(
+      () => document.getElementById('swingMeter').dataset.phase === 'strike',
+      { polling: 'raf', timeout: 5000 },
+    )
+    const earlyMeterPng = await page.locator('#swingMeter').screenshot()
+    await page.waitForTimeout(160)
+    const targetMeterPng = await page.locator('#swingMeter').screenshot()
+    assert.equal(
+      earlyMeterPng.equals(targetMeterPng),
+      false,
+      `${layout}: compositor screenshots of #swingMeter must show actual presented needle motion`,
+    )
+    await page.waitForFunction(
+      () => document.getElementById('swingMeter').dataset.phase === 'idle',
+      { timeout: 5000 },
     )
     assert.ok(
       meter.strikeUpdates >= 15,
@@ -214,7 +238,7 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 24.5
+        return Number.isFinite(pct) && pct <= 22.0
       },
       { polling: 'raf', timeout: 5000 },
     )
@@ -223,8 +247,8 @@ async function measureHole(context, layout, maxTris) {
     await page.keyboard.press('Space')
     const acceptedPress = await strikeCapture
     assert.ok(
-      acceptedPress.pct >= 14 && acceptedPress.pct <= 26,
-      `${layout}: accepted Space press needle position ${acceptedPress.pct}% must fall tightly inside 14%–26% around 20% green target`,
+      acceptedPress.pct >= 16.5 && acceptedPress.pct <= 23.0,
+      `${layout}: accepted Space press needle position ${acceptedPress.pct}% must fall tightly inside 16.5%–23.0% near 20% green target`,
     )
 
     await page.waitForFunction(
@@ -240,8 +264,10 @@ async function measureHole(context, layout, maxTris) {
     )
     const afterStats = await page.textContent('#shotStats')
     assert.match(afterStats, /^Stroke 2 ·/, `${layout}: expected exact Stroke 2, got "${afterStats}"`)
+    const lastShotText = await page.textContent('#lastShot')
+    assert.ok(lastShotText && !/missed|penalty/i.test(lastShotText), `${layout}: expected clean struck shot, got "${lastShotText}"`)
 
-    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & tight 14%–26% correlation (H13)
+    // 4b. Real Playwright touchscreen tap swing under SwiftShader load -> exact Stroke 3 & tight 16.5%–23.0% correlation (H13)
     await page.click('#club')
     await page.locator('#clubList button').last().click()
     await page.locator('#clubList').waitFor({ state: 'hidden' })
@@ -276,15 +302,15 @@ async function measureHole(context, layout, maxTris) {
         const meterEl = document.getElementById('swingMeter')
         if (meterEl.dataset.phase !== 'strike') return false
         const pct = parseFloat(document.getElementById('swingNeedle').style.left)
-        return Number.isFinite(pct) && pct <= 24.5
+        return Number.isFinite(pct) && pct <= 22.0
       },
       { polling: 'raf', timeout: 5000 },
     )
     await page.touchscreen.tap(tx, ty)
     const touchPress = await touchCapture
     assert.ok(
-      touchPress.pct >= 14 && touchPress.pct <= 26,
-      `${layout}: accepted touch press needle position ${touchPress.pct}% must fall tightly inside 14%–26% around 20% green target`,
+      touchPress.pct >= 16.5 && touchPress.pct <= 23.0,
+      `${layout}: accepted touch press needle position ${touchPress.pct}% must fall tightly inside 16.5%–23.0% near 20% green target`,
     )
     await page.waitForFunction(
       () => document.getElementById('ownership').textContent === 'BALL IN PLAY',

@@ -272,7 +272,10 @@ export function rankings(directory, clock = Date.now) {
       const hasActive = Boolean(existing && !existing.done && !existing.result)
       if (resume) {
         if (!hasActive)
-          return { status: 409, body: { error: 'No active ranked round to resume.', code: 'expired' } }
+          return {
+            status: 409,
+            body: { error: 'No active ranked round to resume.', code: 'expired', name: player.name },
+          }
         return { status: 200, body: publicGame(existing) }
       }
       if (!daily && hasActive && discardTicket !== existing.ticket) {

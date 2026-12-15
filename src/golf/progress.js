@@ -215,10 +215,11 @@ export function rankedSlotTicket(courseId, { storage, now = Date.now() } = {}) {
 }
 
 // B5: Immediately establish ownership of a course's local ranked slot on replacement/start
-// (even at 0 shots before the first stroke) so a delayed stale resume can never reclaim the slot.
+// (even at 0 shots before the first stroke) so a delayed stale start or resume can never reclaim
+// or overwrite a slot already claimed by a newer ticket.
 export function claimRankedSlot(
   ranked,
-  { storage, now = Date.now(), replaceTicket = null } = {},
+  { storage, now = Date.now(), expectedTicket = undefined, replaceTicket = undefined } = {},
 ) {
   if (!ranked || !ranked.id || ranked.id === 'daily' || !rankedCourses.has(ranked.id)) return false
   if (typeof ranked.ticket !== 'string' || !ranked.ticket) return false
@@ -226,8 +227,13 @@ export function claimRankedSlot(
   if (!validWinds(ranked.winds, course.holes.length)) return false
   const map = readRankedMap(storage)
   const existing = map[ranked.id]
-  if (replaceTicket && existing && existing.ticket !== replaceTicket && existing.ticket !== ranked.ticket) {
-    return false
+  const required = expectedTicket !== undefined ? expectedTicket : replaceTicket
+  if (required !== undefined) {
+    if (required === null) {
+      if (existing && existing.ticket !== ranked.ticket) return false
+    } else if (existing && existing.ticket !== required && existing.ticket !== ranked.ticket) {
+      return false
+    }
   }
   map[ranked.id] = {
     id: ranked.id,

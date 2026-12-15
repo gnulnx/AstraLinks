@@ -221,7 +221,7 @@ export async function rankings(request, db, route) {
     const unexpired = Boolean(existingRow && existingRow.updated > now - week)
     const hasActive = Boolean(unexpired && parsed && !parsed.done && !parsed.result)
     if (body.resume === true) {
-      if (!hasActive) return fail('No active ranked round to resume.', 409, { code: 'expired' })
+      if (!hasActive) return fail('No active ranked round to resume.', 409, { code: 'expired', name: player.name })
       return reply(publicGame(parsed))
     }
     const discardTicket = typeof body.discardTicket === 'string' ? body.discardTicket : null

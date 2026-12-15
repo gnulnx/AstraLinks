@@ -21,8 +21,12 @@ import {
   syncRankedCheckpoints,
   submitRankedFinish,
   executeRankedResume,
+  executeRankedStart,
   executeRankedReplace,
   completeRecovery,
+  getPendingRecovery,
+  applyPendingRecovery,
+  clearPendingRecovery,
   writePlayerToken,
   readPlayerToken,
   resetTokenMemory,
@@ -851,18 +855,111 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   assert.equal(readPlayerToken(recStorage), rotatedTokenC)
 
   // Conversely, if a genuinely newer auth already rotated the token while an older recovery was in flight,
-  // the older recovery does NOT clobber the newer token!
+  // the older recovery does NOT clobber the newer token AND retains the rotated token in pendingRecoveredAuth
+  // so applying it later makes the recovered account active and accepted (200) by the Worker! (H11 Review 5)
   const newerTokenD = 'd'.repeat(64)
-  let resolveStaleRecovery
-  const staleRecovery = completeRecovery('oldcode', {
+  const backupRes = await workerRequest('backup', {})
+  assert.ok(backupRes.code)
+  let releaseWorkerRecovery
+  const workerRecPromise = completeRecovery(backupRes.code, {
     storage: recStorage,
-    preToken: rotatedTokenC,
-    request: () => new Promise((r) => { resolveStaleRecovery = r }),
+    preToken: readPlayerToken(recStorage),
+    request: async (path, body) => {
+      const res = await workerRequest(path, body)
+      await new Promise((r) => { releaseWorkerRecovery = r })
+      return res
+    },
   })
+  // Wait for Worker recovery to consume code & rotate server token, then simulate concurrent auth switching to D
+  await new Promise((r) => setTimeout(r, 15))
   writePlayerToken(newerTokenD, recStorage)
-  resolveStaleRecovery({ name: 'QueueTester', token: 'e'.repeat(64) })
-  const staleRecOutcome = await staleRecovery
-  assert.equal(staleRecOutcome.applied, false)
-  assert.equal(readPlayerToken(recStorage), newerTokenD)
+  releaseWorkerRecovery()
+  const conflictOutcome = await workerRecPromise
+  assert.equal(conflictOutcome.applied, false)
+  assert.equal(conflictOutcome.conflict, true)
+  assert.equal(conflictOutcome.pending, true)
+  assert.equal(readPlayerToken(recStorage), newerTokenD, 'concurrent credential D must NOT be clobbered')
+  assert.equal(getPendingRecovery()?.name, 'QueueTester', 'rotated recovery must remain retained')
+  // Applying pending recovery activates the rotated token and Worker accepts it (200)!
+  const switched = applyPendingRecovery(recStorage)
+  assert.equal(switched?.name, 'QueueTester')
+  assert.equal(getPendingRecovery(), null)
+  token = readPlayerToken(recStorage)
+  const authedBoard = await workerRequest('stock')
+  assert.equal(authedBoard.name, 'QueueTester')
+
+  // B5 Review 5 Race A: Delayed initial start (slot was empty at request start) MUST abort
+  // without overwriting a newer replacement B's 2-shot save!
+  const raceAStorage = memoryStorage()
+  let releaseInitialStart
+  const delayedInitialStart = executeRankedStart('stock', {
+    storage: raceAStorage,
+    playerName: 'QueueTester',
+    request: () => new Promise((r) => { releaseInitialStart = r }),
+  })
+  // Meanwhile replacement B claims slot and saves 2 shots
+  const replacementB = {
+    id: 'stock',
+    ticket: 'ticket-B-raceA',
+    player: 'QueueTester',
+    winds: started2.winds,
+    shots: [bump, bump],
+    ackedHoles: 0,
+  }
+  assert.equal(saveRanked(replacementB, { storage: raceAStorage }), true)
+  releaseInitialStart({ id: 'stock', ticket: 'ticket-stale-initial', winds: started2.winds })
+  assert.equal(await delayedInitialStart, null, 'delayed initial start must abort when slot is now occupied by B')
+  assert.equal(savedRanked('stock', { storage: raceAStorage })?.ticket, 'ticket-B-raceA')
+  assert.equal(savedRanked('stock', { storage: raceAStorage })?.shots.length, 2)
+
+  // B5 Review 5 Race B: Another tab switches stored credentials from Alice to Bob BEFORE Resume;
+  // server returns 409 expired for Bob (`name: 'TesterBob'`) -> Alice's 2-shot save MUST NOT be deleted!
+  const bobAuth = await workerRequest('players', { name: 'TesterBob' })
+  const raceBStorage = memoryStorage()
+  const aliceSave = {
+    id: 'stock',
+    ticket: 'ticket-alice-2shots',
+    player: 'TesterAlice',
+    winds: started2.winds,
+    shots: [bump, bump],
+    ackedHoles: 0,
+  }
+  saveRanked(aliceSave, { storage: raceBStorage })
+  // Switch stored token to Bob BEFORE Resume runs
+  writePlayerToken(bobAuth.token, raceBStorage)
+  token = bobAuth.token
+  await assert.rejects(
+    () =>
+      executeRankedResume('stock', {
+        storage: raceBStorage,
+        expectedPlayer: 'TesterAlice',
+        request: workerRequest,
+      }),
+    (err) => err instanceof ApiError && err.kind === 'expired' && err.player === 'TesterBob',
+  )
+  assert.equal(savedRanked('stock', { storage: raceBStorage })?.ticket, 'ticket-alice-2shots')
+  assert.equal(savedRanked('stock', { storage: raceBStorage })?.shots.length, 2)
+
+  // H8 Review 5: Replacement returning a different ticket that ALREADY has 1 completed hole & 12 valid shots
+  // MUST be rejected without clearing/overwriting the existing 2-shot save!
+  await assert.rejects(
+    () =>
+      executeRankedReplace('stock', 'ticket-alice-2shots', {
+        storage: raceBStorage,
+        playerName: 'TesterAlice',
+        request: async () => ({
+          id: 'stock',
+          ticket: 'ticket-sneaky-preplayed',
+          winds: started2.winds,
+          completedHoles: 1,
+          shots: Array(12).fill(bump),
+        }),
+      }),
+    (err) => err instanceof ApiError && err.code === 'malformed',
+  )
+  assert.equal(savedRanked('stock', { storage: raceBStorage })?.ticket, 'ticket-alice-2shots')
+  assert.equal(savedRanked('stock', { storage: raceBStorage })?.shots.length, 2)
+
+  clearPendingRecovery()
   resetTokenMemory()
 })
