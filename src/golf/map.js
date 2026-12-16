@@ -199,8 +199,32 @@ export function cupUpView(ball, pin, w, h, rolling) {
   }
 }
 
+// Keep arrow motion separate from the ball and swing clocks. A long frame
+// should slow the read briefly instead of skipping an entire fade.
+export function arrowMotion() {
+  let last = null, seconds = 0
+  return {
+    due(now) {
+      // Leave a little margin for fractional 30/60 Hz frame timestamps.
+      return last === null || now - last >= 32
+    },
+    advance(now) {
+      if (last !== null && now <= last) return seconds
+      if (last !== null) seconds += Math.min(now - last, 50) * .001 * .7
+      last = now
+      return seconds
+    },
+  }
+}
+
+export function arrowOpacity(phase) {
+  // Ease to transparent at both ends, hiding the return to the uphill end.
+  const fade = Math.min(1, phase * 5, (1 - phase) * 5)
+  return fade * fade * (3 - 2 * fade)
+}
+
 // Cache the terrain and arrows between changes of lie or view.
-export function yardageMap(canvas) {
+export function yardageMap(canvas, clock = () => performance.now()) {
   const ctx = canvas.getContext('2d')
   const paper = document.createElement('canvas')
   const w = 190, h = 246
@@ -208,7 +232,8 @@ export function yardageMap(canvas) {
     gold = '#ffce66',
     ivory = '#fff7db'
   let hole, view, putting, start, target, trail, shot, range, cupUp = false
-  let aids = null, flow = [], nextPaint = 0
+  let aids = null, flow = []
+  const motion = arrowMotion()
   const X = (p) => cupUp ? view.x(p) : p.x * view.scale + view.ox
   const Z = (p) => cupUp ? view.y(p) : p.z * view.scale + view.oz
   function courseView(ball, extra) {
@@ -284,7 +309,7 @@ export function yardageMap(canvas) {
     ctx.fill()
     ctx.stroke()
   }
-  function paint(ball, now = performance.now()) {
+  function paint(ball, now = clock()) {
     ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0)
     // Rotate the terrain and downhill arrows together. Draw the flag and yardage upright.
     ctx.save()
@@ -292,9 +317,10 @@ export function yardageMap(canvas) {
     ctx.rotate(view.rotation ?? 0)
     ctx.translate(-paper.width / 2, -paper.height / 2)
     ctx.drawImage(paper, 0, 0)
+    const seconds = flow.length ? motion.advance(now) : 0
     for (const { i, j, len, angle, color, width, speed } of flow) {
-      const t = (now * .001 * speed + i * .017 + j * .019) % 1
-      ctx.globalAlpha = Math.min(1, 7 * t, 7 * (1 - t))
+      const t = (seconds * speed + i * .017 + j * .019) % 1
+      ctx.globalAlpha = arrowOpacity(t)
       arrow(ctx, i, j, angle, len, color, width, (t - .5) * 10)
     }
     ctx.restore()
@@ -372,10 +398,10 @@ export function yardageMap(canvas) {
       view = null
       flow = []
     },
-    animate(now) {
-      if (!flow.length || shot || now < nextPaint) return
-      nextPaint = now + 40
-      paint(start, now)
+    animate() {
+      if (!flow.length || shot) return
+      const now = clock()
+      if (motion.due(now)) paint(start, now)
     },
     aim(holeData, ball, angle, yards, isPutt, orient = false) {
       const newLie = !start || start.x !== ball.x || start.z !== ball.z

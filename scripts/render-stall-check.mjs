@@ -30,22 +30,23 @@ async function waitForPowerReady(page) {
 }
 
 async function waitForSettledRaf(page) {
-  // Let any in-flight pre-swing SwiftShader frame finish before starting a timed hold/release check
-  // so slow 2-vCPU CI runners do not burn the power/strike timeout waiting on an earlier tee frame.
-  await page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        // Fast callbacks alone can coincide with a new, very expensive
-        // WebGL submission. Start the input in a real recovery/idle slot.
-        const deadline = performance.now() + 10000
-        function step(t) {
-          const frame = window.__astralinksPerf.snapshot().frames.at(-1)
-          if (frame?.skipped && frame.rafDt < 120 && performance.now() - t < 80) return resolve()
-          if (performance.now() >= deadline) return resolve()
-          requestAnimationFrame(step)
-        }
-        requestAnimationFrame(step)
-      }),
+  // Escape queues a fresh tee render. A single skipped frame can still
+  // precede its delayed swap. Wait through the two-frame swap watch before
+  // dispatching real input. Fail setup explicitly if the page never settles.
+  await page.waitForFunction(
+    () => {
+      const snap = window.__astralinksPerf.snapshot()
+      const recent = snap.frames.slice(-3)
+      return (
+        snap.renderGuardArmed &&
+        document.getElementById('swingMeter').dataset.phase === 'idle' &&
+        recent.length === 3 &&
+        recent.every((f) => f.skipped && f.reason !== 'swing-guard' && f.rafDt <= 50) &&
+        performance.now() - recent.at(-1).t < 30
+      )
+    },
+    null,
+    { polling: 'raf', timeout: 15000 },
   )
 }
 
