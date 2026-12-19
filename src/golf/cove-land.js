@@ -58,6 +58,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   } = terrain
   const pos = [],
     faces = [],
+    bank = [],
     cut = [],
     rim = [],
     west = []
@@ -79,6 +80,15 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
         if (gz < gMinZ) gMinZ = gz
         if (gz > gMaxZ) gMaxZ = gz
       }
+    }
+  }
+  // Include greenside traps in the fine grid. Coarse outer columns otherwise
+  // stretch the interpolated edge into spikes in the closing view.
+  if (terrain.plan?.alpine) {
+    for (const b of hole.bunkers) {
+      if (b.z + b.rz < gMinZ - 10 || b.z - b.rz > gMaxZ + 10) continue
+      gMinX = Math.min(gMinX, b.x - b.rx * 1.3)
+      gMaxX = Math.max(gMaxX, b.x + b.rx * 1.3)
     }
   }
   const greenLo = gMinX - 3
@@ -138,6 +148,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)
       pos.push(px, y, z)
+      if (terrain.plan?.alpine) bank.push(terrain.plan.margin?.(px,-z) ?? 100)
       cut.push(
         teeRadius(px, z),
         apronRadius(px, z),
@@ -183,10 +194,15 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   // never have to submit the entire terrain mesh a second time with ShadowMaterial.
   const grassMat = new T.ShaderMaterial({
     lights: true,
-    defines: puttingLab ? { PUTTING_LAB: 1 } : {},
+    defines: {
+      ...(puttingLab && { PUTTING_LAB: 1 }),
+      ...(terrain.plan?.alpine && { ALPINE: 1 }),
+    },
     uniforms: {
       ...T.UniformsUtils.clone(T.UniformsLib.lights),
       clock,
+      holeId: { value: terrain.plan?.number ?? 0 },
+      distantFlag: { value: new T.Vector2(...(terrain.plan?.distantFlag ?? [0, -1000])) },
       hayfield: { value: hole.layout === 'hayfield' },
       woodland: { value: hole.layout === 'blowdown' },
       marsh: { value: hole.layout === 'ebb' },
@@ -197,10 +213,17 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     vertexShader: `
       #include <common>
       #include <shadowmap_pars_vertex>
+      #ifdef ALPINE
+        attribute float bank;
+        varying float shore;
+      #endif
       attribute vec4 cut;
       varying vec3 p, norm;
       varying vec4 mask;
       void main(){
+        #ifdef ALPINE
+          shore=bank;
+        #endif
         p=position; norm=normal; mask=cut;
         vec3 transformed=position;
         vec3 transformedNormal=normalMatrix*normal;
@@ -218,6 +241,11 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       ` +
       grain +
       `
+      #ifdef ALPINE
+        varying float shore;
+      #endif
+      uniform int holeId;
+      uniform vec2 distantFlag;
       uniform bool woodland; uniform bool marsh; uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
       varying vec3 p,norm;
       varying vec4 mask;
@@ -289,6 +317,45 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
           col=mix(pond,berries,smoothstep(.51,.59,raft));
           col+=vec3(.38,.3,.1)*smoothstep(.76,.89,ripple);
         }
+        #ifdef ALPINE
+          if(norm.y<.78){
+            float seam=noise(vec2(q.x+q.y*.2,p.y*2.+q.x*.35));
+            vec3 stone=mix(vec3(.13,.19,.27),vec3(.60,.61,.61),.25*seam+.5*sun+.22*mottle);
+            col=mix(stone,col,smoothstep(.62,.78,norm.y));
+          }
+          col=mix(col,vec3(.14,.34,.22)*(.73+.6*mottle),.63*(1.-fringe)*(1.-green)*(1.-sand)*smoothstep(.76,.9,norm.y));
+          col*=.84+.18*mottle+.13*fleck;
+          if(holeId==14){
+            col*=.68+.32*smoothstep(-30.,30.,q.x+q.y*.22+85.*sin(clock*.24));
+          } else if(holeId>=16){
+            col*=vec3(1.14,.93,.89);
+          }
+          // A nearby hole seen across the valley follows the rendered hillside.
+          float farGreen=length((vec2(q.x,-q.y)-distantFlag)/vec2(14.,10.));
+          col=mix(turf,col,smoothstep(.96,1.04,farGreen));
+          if(shore<2.){
+            vec3 gravel=mix(vec3(.28,.28,.31),vec3(.92,.83,.67),noise(q*3.));
+            col=mix(gravel,col,smoothstep(.25,2.,shore));
+            if(shore<0.){
+              float wave=noise(q*vec2(.44,2.7)+vec2(0.,clock*.58));
+              vec3 water=mix(vec3(.035,.32,.43),vec3(.13,.79,.78),.18+.18*wave+.64*exp(.12*shore));
+              if(holeId==8 || holeId==17) discard;
+              if((holeId>=4 && holeId<=7) || holeId==9 || holeId==12){
+                float speed=2.6;
+                if(holeId==6){
+                  speed=q.x<35.?.61:3.8;
+                } else if(holeId==7){
+                  speed*=smoothstep(-380.,-275.,q.y);
+                }
+                vec2 flow=vec2(q.x*.81,q.y*.47-clock*speed);
+                float foam=noise(flow+noise(flow*.42)*3.);
+                water=mix(water,vec3(.92,1.,.99),smoothstep(.63,.93,foam)*min(1.,speed*.45));
+              }
+              water+=.25*smoothstep(.81,.91,wave);
+              col=mix(water,vec3(.83,1.,.97),smoothstep(-.9,-.06,shore-.52*wave));
+            }
+          }
+        #endif
         if(quarry && norm.y<.8){
           vec2 rock=vec2(q.y*.48+q.x*.23,p.y*.86-.04*q.y);
           float strata=noise(rock*vec2(.4,3.));
@@ -329,6 +396,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     const g = new T.BufferGeometry()
     g.setAttribute('position', new T.BufferAttribute(chunkPos, 3))
     g.setAttribute('normal', new T.BufferAttribute(chunkNorm, 3))
+    if (bank.length) g.setAttribute('bank',new T.Float32BufferAttribute(bank.slice(vStart,vStart+vCount),1))
     g.setAttribute('cut', new T.BufferAttribute(chunkCut, 4))
     g.setIndex(chunkFaces)
     g.computeBoundingSphere()

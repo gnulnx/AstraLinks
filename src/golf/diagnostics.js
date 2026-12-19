@@ -21,7 +21,7 @@ export function redactText(value, maxLen = 160) {
   return value.replace(SECRET_PATTERN, '[redacted]').slice(0, maxLen)
 }
 
-const KNOWN_COURSES = new Set(['tideline', 'back', 'full', 'stock', 'daily'])
+const KNOWN_COURSES = new Set(['tideline', 'back', 'full', 'stock', 'daily', 'timberfall', 'timberback', 'timberfull'])
 const KNOWN_PRACTICE = new Set([
   'stormbreak',
   'narrows',
@@ -41,6 +41,8 @@ const KNOWN_PRACTICE = new Set([
   'staircase',
   'glass',
   'lastlight',
+  'firstcar', 'moraine', 'meadow', 'trestle', 'logjam', 'fork', 'spillway', 'boathouse', 'veil',
+  'midstation', 'needle', 'snowmelt', 'plunge', 'cloudbreak', 'spine', 'switchback', 'stillwater', 'homeward',
 ])
 
 // Endpoint-specific query parameter validation: rejects hex tokens/codes and unknown IDs,

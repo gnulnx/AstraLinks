@@ -264,6 +264,11 @@ export function createScene(canvas, readHud) {
         sun.color.set('#ffb166')
         sun.position.set(65,50,center-210)
       }
+      if (terrain.plan?.alpine) {
+        const {number,light}=terrain.plan
+        sun.position.set(140,number>=16?56:98,center-70)
+        sun.color.set(light[1])
+      }
       scene.fog.density=.00096
       cove=buildCove(world,hole,terrain,grass,puttingLab)
     } else {
@@ -558,7 +563,7 @@ export function createScene(canvas, readHud) {
     let fov = 51
     if(pass && mode==='flyover') fov=pass(desired,look,flyover,camera.aspect)
     else if (!cove && mode === 'flyover') flyoverCamera(flyover)
-    else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin)
+    else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin,pass?.alpine)
     if (cove) {
       golferShadow.visible = !renderer.shadowMap.enabled && golfer.body.visible
       ballShadow.visible=h>0 && y<16
@@ -637,8 +642,13 @@ export function createScene(canvas, readHud) {
     const dissolve=sunset?smooth(flyover,0,1):0
     if(sunset) {
       const p=dissolve
-      desired.set(44-103*p,26+78*p,-420+68*p)
-      look.set(40+31*p,23+2*p,-449-31*p)
+      if (pass?.alpine) {
+        desired.set(-19+46*p,18+46*p,-514+63*p)
+        look.set(-48-12*p,12+6*p,-553)
+      } else {
+        desired.set(44-103*p,26+78*p,-420+68*p)
+        look.set(40+31*p,23+2*p,-449-31*p)
+      }
       fov=51+15*p+17*(1-smooth(camera.aspect,.5,1.3))
     }
     const cut=sunset || snap || mode==='flyover' || previousMode==='flyover' || flight ||
@@ -653,7 +663,7 @@ export function createScene(canvas, readHud) {
       const far=T.MathUtils.smoothstep(camera.position.distanceTo(pinGroup.position),25,150)
       pinGroup.scale.setScalar(1.04+far*1.33)
       flag.scale.set(1.15+far*.18,1,1.4)
-      cove.update(time,wind,camera,ballMesh.position,dissolve)
+      cove.update(time,wind,camera,ballMesh.position,dissolve,mode==='flyover'?flyover:null)
     }
     if (flight) {
       const unitsPerPixel = 2 * camera.position.distanceTo(ballMesh.position) * Math.tan(camera.fov*Math.PI/360) / heightPx

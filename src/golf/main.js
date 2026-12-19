@@ -23,7 +23,8 @@ import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './s
 import { hudBounds } from './greenside.js'
 import { createScene, HOLE_FLYOVER_MS } from './scene.js'
 import { isCoastal } from './cove.js'
-import { tideline, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
+import { survey } from './headland.js'
+import { tideline, practiceRoute, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
 import {
   clubs,
   newRound,
@@ -32,6 +33,7 @@ import {
   sampleShot,
   setupShot,
   playingDistance,
+  CARRY_SCALE,
   range,
   windAt,
 } from './round.js'
@@ -196,6 +198,24 @@ function sound(putt) {
     o.stop(t + 0.1)
   } catch {}
 }
+function ringBell() {
+  if (!audioContext) return
+  const t = audioContext.currentTime
+  for (const frequency of [523, 1047, 1569, 2195]) {
+    const tone = audioContext.createOscillator(), gain = audioContext.createGain()
+    tone.frequency.value = frequency
+    gain.gain.setValueAtTime(0.048, t)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.6)
+    tone.connect(gain).connect(audioContext.destination)
+    tone.start(t)
+    tone.stop(t + 2.6)
+  }
+}
+function showRegion(h) {
+  const alpine = survey(h)?.alpine
+  $('region').textContent = alpine ? 'MOUNTAIN' : 'COASTAL'
+  document.title = alpine ? 'AstraLinks · Timberfall Ridge' : 'AstraLinks · Coastal Golf'
+}
 function switchScreen(s) {
   lastAnimateAt = 0
   renderGuard.clearPendingRender()
@@ -212,6 +232,7 @@ const menu = clubhouse(
   builderEnabled ? library : () => [],
   (selection) => {
     course = selection
+    showRegion(course.holes[0])
     challengeTarget = null
     sharedWinds = null
   },
@@ -440,10 +461,16 @@ function resetSwing(hint) {
 function suggestPower() {
   const { ball } = player(),
     h = hole()
-  const rise = scene.elevationAt(h.pin) - scene.elevationAt(ball)
-  const yards = playingDistance(distance(ball, h.pin), rise, clubs[club])
+  const target = survey(h)?.aimPoint?.(ball.x, -ball.z) ?? h.pin
+  const rise = scene.elevationAt(target) - scene.elevationAt(ball)
+  // The usual linear elevation allowance underestimates carry off the overlook.
+  // Invert the flight parabola for a first bounce on the front apron.
+  const landing = distance(ball, h.pin) - 19
+  const yards = h.layout === 'plunge' && rise < -70 && club !== 5 && landing > 0
+    ? landing / CARRY_SCALE / (1 - rise*CARRY_SCALE/(4*clubs[club].loft*landing))
+    : playingDistance(distance(ball, target), rise, clubs[club])
   const full = range(h, ball, clubs[club])
-  const puttYards = playingDistance(distance(ball, h.pin), rise, clubs[5])
+  const puttYards = playingDistance(distance(ball, h.pin), scene.elevationAt(h.pin) - scene.elevationAt(ball), clubs[5])
   puttScale = puttMeter(puttYards, range(h, ball, clubs[5]))
   suggestedPower = club === 5 ? puttScale.suggested : Math.max(0.03, Math.min(1, yards / full))
   $('powerTarget').style.left = (CENTER + (1 - CENTER) * suggestedPower) * 100 + '%'
@@ -507,7 +534,10 @@ function refresh(reset = true) {
     resetSwing()
   }
   readout()
-  $('courseLabel').textContent = isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
+  showRegion(h)
+  $('courseLabel').textContent = survey(h)?.alpine
+    ? 'TIMBERFALL RIDGE  /  CANADIAN ROCKIES'
+    : isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
   $('holeLabel').textContent = h.name
   const number = holeNumber(course, round.hole)
   let section = String(course.holes.length).padStart(2, '0')
@@ -610,7 +640,7 @@ function showCard() {
         startSolo(null)
       },
     ])
-    const nine = course.practice > 9 ? 'back' : 'tideline'
+    const nine = practiceRoute(course.holes[0].layout)
     if (course.holes[0].layout && rankedCourses.has(nine))
       actions.splice(1, 0, [
         'Play nine',
@@ -744,7 +774,7 @@ function animate(now) {
       const sunset =
         !socket &&
         round.stage === 'card' &&
-        hole().layout === 'lastlight' &&
+        ['lastlight','homeward'].includes(hole().layout) &&
         distance(ball, hole().pin) < 0.01 &&
         !matchMedia('(prefers-reduced-motion: reduce)').matches
       if (!socket && flight.sunset === undefined) {
@@ -757,6 +787,7 @@ function animate(now) {
         }
       }
       if (sunset) {
+        if (flight.sunset == null && hole().layout === 'homeward') ringBell()
         flight.sunset ??= now
         flyover = (now - flight.sunset) / 5600
         mode = 'sunset'

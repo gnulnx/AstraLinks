@@ -158,6 +158,18 @@ function headlandTerrain(hole, plan) {
     const green = plan.green
       ? top + plan.green(u, v)
       : top + 0.037 * v + 0.03 * u + 0.65 * hump((u + 9) / 7, (v - 4) / 6)
+    if (plan.alpine) {
+      const margin = plan.margin?.(x, n) ?? Infinity
+      const level = plan.level?.(x, n) ?? 0
+      if (margin <= 0) return level
+      const wild = ease((Math.abs(d) - row.w - 4) / 40) * ease((apronRadius(x, z) - 1.2) / 1.6)
+      const waves = 0.49 * Math.sin(n * 0.085 + x * 0.091) + 0.33 * Math.cos(n * 0.13 - x * 0.048)
+      const hills = wild * (5 + 3 * Math.sin(x * 0.091 + n * 0.046) + 2 * Math.cos(n * 0.087 - x * 0.06))
+      let y = row.y + (waves + hills + (bank?.(x, n) ?? 0)) * ease((Math.hypot(x, n) - 7) / 18)
+      y += (green - y) * (1 - ease((greenRadius(x, z) - 1) / 0.62))
+      for (const b of hole.bunkers) y -= 1.2 * (1 - ease((sandRadius(x, z, b) - 0.48) / 0.64))
+      return level + (y - level) * ease(margin / (plan.bankWidth ?? 8))
+    }
     const hills =
       (plan.layout === 'bog' ? 0.27 : 1) *
       rough *

@@ -80,10 +80,14 @@ try {
     ['tideline', '01 / 09'],
     ['back', '10 / BACK 9'],
     ['full', '01 / 18'],
+    ['timberfall', '01 / 09'],
+    ['timberback', '10 / BACK 9'],
+    ['timberfull', '01 / 18'],
     ['stock', '01 / 09'],
   ]) {
     await page.click('#playRanked')
     await page.locator('#carousel').waitFor()
+    if (id.startsWith('timber')) await page.click('#courseDots [aria-label="Timberfall Ridge"]')
     if (id === 'stock') await page.click('#courseDots [aria-label="Coastal Nine"]')
     assert.equal(await page.inputValue('#courseMode'), 'playRanked')
     assert.ok(await page.locator('#board').isHidden())
@@ -101,7 +105,8 @@ try {
     assert.equal((await page.textContent('#holeStats')).split('  ·  ')[0], 'HOLE ' + section)
     assert.equal(
       await page.textContent('#courseLabel'),
-      id === 'stock' ? 'COASTAL NINE' : 'TIDELINE LINKS  /  MAINE',
+      id.startsWith('timber') ? 'TIMBERFALL RIDGE  /  CANADIAN ROCKIES' :
+        id === 'stock' ? 'COASTAL NINE' : 'TIDELINE LINKS  /  MAINE',
     )
     await page.click('#exitGame')
     await page.locator('#modalActions button').last().click()

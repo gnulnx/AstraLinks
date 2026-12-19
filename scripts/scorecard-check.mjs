@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { createGolfHost } from '../server/host.js'
-import { tideline, tidelineBack, tidelineFull, coastalNine, blankHole } from '../src/golf/course.js'
+import { tideline, tidelineBack, tidelineFull, timberfallBack, timberfallFull, coastalNine, blankHole } from '../src/golf/course.js'
 import { newRound } from '../src/golf/round.js'
 
 const host = createGolfHost({ port: 0, hostname: '127.0.0.1' })
@@ -64,6 +64,11 @@ try {
   await card(tidelineBack, [tidelineBack.holes.map(h=>h.par)], 'finished')
   assert.equal(await page.locator('th.played').innerText(), '18')
   await card(tidelineFull, [tidelineFull.holes.map(h=>h.par)], 'finished')
+  assert.equal(await page.locator('.score-lines table').count(), 2)
+  assert.equal(await page.locator('.card-summary strong').textContent(), '72 strokes')
+  await card(timberfallBack, [timberfallBack.holes.map(h=>h.par)], 'finished')
+  assert.equal(await page.locator('th.played').innerText(), '18')
+  await card(timberfallFull, [timberfallFull.holes.map(h=>h.par)], 'finished')
   assert.equal(await page.locator('.score-lines table').count(), 2)
   assert.equal(await page.locator('.card-summary strong').textContent(), '72 strokes')
   const custom = {

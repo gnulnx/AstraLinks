@@ -64,6 +64,7 @@ export function courseCamera(
   tee,
   bay = false,
   pin,
+  alpine = false,
 ) {
   const portrait = 1 - smooth(aspect, 0.52, 1.35)
   if (mode === 'flyover') {
@@ -106,6 +107,13 @@ export function courseCamera(
     lift += overview * mix(1.54, 1.76, address)
     pitch += overview * mix(0.073, 0.083, address)
     fov += 5 * address
+  }
+  // Keep the plunge green above the lip while retaining the golfer in frame.
+  if (alpine) pitch -= 0.07 * address
+  if (alpine && address && height(tee.x, tee.z) - height(pin.x, pin.z) > 80) {
+    lift += 8.1 * address
+    pitch += 0.38 * address
+    fov += 12 * address
   }
   let y = ground
   if (mode === 'flight' && shot) {
@@ -154,9 +162,12 @@ export function headlandPass({ plan, height }) {
     eyePath.getPoint(t, eye)
     targetPath.getPoint(t, look)
     const underArch = plan.layout === 'cathedral' ? smooth(t, 0.32, 0.5) * (1 - smooth(t, 0.73, 0.86)) : 0
-    eye.y += portrait * smooth(t, 0, 0.3) * 48 * (1 - underArch)
+    const underRoof = plan.layout === 'boathouse' ? 1 - smooth(t, 0.34, 0.52) : 0
+    eye.y += portrait * smooth(t, 0, 0.3) * 48 * (1 - underArch) * (1 - underRoof)
+    if (plan.alpine) eye.y = Math.max(eye.y, height(eye.x, eye.z) + 1.5)
     return 38 + smooth(t, 0, 0.3) * 16 + portrait * 20
   }
+  pass.alpine = plan.alpine
   pass.pin = plan.hole.pin
   return pass
 }

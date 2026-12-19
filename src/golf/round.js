@@ -46,13 +46,20 @@ export function playingDistance(horizontal, rise, club) {
   return Math.max(0, horizontal + rise / (4 * club.loft))
 }
 export function setupShot(h, p, rise = 0) {
-  const d = distance(p, h.pin)
+  const plan = survey(h)
+  const waypoint = plan?.aimPoint?.(p.x, -p.z)
+  const target = waypoint ?? h.pin
+  const d = distance(p, target)
+  if (waypoint) {
+    const { height } = createTerrain(h)
+    rise = height(target.x, target.z) - height(p.x, p.z)
+  }
   let i = clubs.findLastIndex((c) => range(h, p, c) >= playingDistance(d, rise, c))
   if (lie(h, p) === 'Green') i = 5
-  const line = distance(h.tee, p) < 0.01 ? survey(h)?.teeAim : undefined
+  const line = distance(h.tee, p) < 0.01 ? plan?.teeAim : undefined
   return {
     aim:
-      bearing(p, h.pin) +
+      bearing(p, target) +
       (line === undefined ? 0 : (Math.round(line - (bearing(p, h.pin) * 180) / Math.PI) * Math.PI) / 180),
     club: Math.max(i, 0),
   }
@@ -195,7 +202,10 @@ function timeShot(s, h, terrain, result, rollDirection) {
     air.bounce = Math.min(lie(h, landing) === 'Rough' ? 0.14 : 0.78, run * 0.09, air.peak * 0.05)
   if (splash) {
     const rim = result.rim ?? landing
-    const drop = air?.wall ? arcHeight(air.launch, air.peak, air.travel) : terrain.height(rim.x, rim.z)
+    // Alpine banks meet their waterline continuously, including streams
+    // above zero. Only a sea cliff needs a second fall down to sea level.
+    const drop = terrain.plan?.alpine ? 0
+      : air?.wall ? arcHeight(air.launch, air.peak, air.travel) : terrain.height(rim.x, rim.z)
     if (!run) rollMs = 0
     contact = carryMs + rollMs + (drop ? 790 : 0)
     if (drop) {

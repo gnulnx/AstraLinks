@@ -288,3 +288,11 @@
 .hole-board span:last-child { text-align: right; }
 .hole-board .current-score { background: #ffe29a; }
 .hole-board small { display: block; text-align: center; }
+
+#boardCourses:has([value='timberfull']) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#board[data-course^='timber'] .board-top {
+  background-image: linear-gradient(95deg, #032c34 5%, #032c34b8 55%, transparent), url('/golf/holes/veil.webp');
+}

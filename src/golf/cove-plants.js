@@ -78,7 +78,10 @@ export function spruceGrove(world, terrain, hole, uniforms) {
     spruce(x, terrain.height(x, z) - 0.2, z, h)
   }
   hole.trees.forEach(({ x, z }, i) => tree(x, z, 14 + Math.cos(i * 4) * 3))
-  if (terrain.plan) {
+  if (terrain.plan?.alpine) {
+    // The valley supplies its own batched background forest. Only the
+    // detailed, solid evergreens above represent collision obstacles.
+  } else if (terrain.plan) {
     const plan = terrain.plan
     for (let i = 0; i < 1600; i++) {
       const n = r() * (plan.pin[1] + 136) - 28,

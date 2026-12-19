@@ -3,11 +3,16 @@ import {
   tideline,
   tidelineBack,
   tidelineFull,
+  timberfall,
+  timberfallBack,
+  timberfallFull,
+  practiceRoute,
   coastalNine,
   distance,
   holeNumber,
   rankedCourses,
 } from './course.js'
+import { survey } from './headland.js'
 import { holeArt } from './hole-art.js'
 import { drawMap } from './map.js'
 
@@ -61,7 +66,13 @@ function routeCard(course) {
   let par = 0,
     total = 0
   for (const [i, h] of course.holes.entries()) {
-    row(body, number(holeNumber(course, i)) + '\u00a0 ' + h.name, h.par, yards(h), tips[h.layout])
+    row(
+      body,
+      number(holeNumber(course, i)) + '\u00a0 ' + h.name,
+      h.par,
+      yards(h),
+      survey(h)?.tip ?? tips[h.layout],
+    )
     par += h.par
     total += yards(h)
   }
@@ -116,7 +127,29 @@ function courseCard(source) {
   }
   return card
 }
-const catalog = [links, courseCard({ id: 'stock', course: coastalNine })]
+const ridge = {
+  name: timberfall.name,
+  art: holeArt(timberfall.holes[8]),
+  routes: [
+    { id: 'timberfall', label: 'Front 9', course: timberfall, preview: holeArt },
+    {
+      id: 'timberback',
+      label: 'Back 9',
+      course: timberfallBack,
+      art: holeArt(timberfallBack.holes[3]),
+      preview: holeArt,
+    },
+    {
+      id: 'timberfull',
+      label: 'All 18',
+      course: timberfallFull,
+      art: holeArt(timberfallFull.holes[17]),
+      preview: holeArt,
+      combined: true,
+    },
+  ],
+}
+const catalog = [links, ridge, courseCard({ id: 'stock', course: coastalNine })]
 
 export function clubhouse(library, onSelect, onRanked) {
   const chooser = $('chooser')
@@ -161,7 +194,7 @@ export function clubhouse(library, onSelect, onRanked) {
   }
   function load(id, layout) {
     entries = [...catalog, ...library().map(courseCard)]
-    if (layout) id = tidelineBack.holes.some((h) => h.layout === layout) ? 'back' : 'tideline'
+    if (layout) id = practiceRoute(layout) ?? 'tideline'
     selected = entries.flatMap((entry) => entry.routes).find((route) => route.id === id) ?? links.routes[0]
     holeIndex = layout ? selected.course.holes.findIndex((h) => h.layout === layout) : -1
     if (selected.practiceOnly && holeIndex === -1) holeIndex = 0

@@ -1,4 +1,4 @@
-import { rankedCourses, tideline } from '../src/golf/course.js'
+import { rankedCourses, practiceRoute } from '../src/golf/course.js'
 import { newRound, nextHole, takeShot } from '../src/golf/round.js'
 
 const maxStrokes = 12
@@ -12,9 +12,8 @@ export function rankedHole(id, index, daily) {
   const hole = (daily?.course || rankedCourses.get(id))?.holes[index]
   if (!hole) return
   if (daily) return { key: 'tideline:' + daily.index, hole }
-  if (id === 'full') {
-    const front = tideline.holes.length
-    return { key: index < front ? 'tideline:' + index : 'back:' + (index - front), hole }
+  if (rankedCourses.get(id).holes.length === 18) {
+    return { key: practiceRoute(hole.layout) + ':' + (index % 9), hole }
   }
   return { key: id + ':' + index, hole }
 }

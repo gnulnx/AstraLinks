@@ -1,3 +1,4 @@
+import { timberfallPlans } from './timberfall.js'
 import {survey,surveys} from './headland.js'
 import {isNarrows} from './narrows.js'
 import { coveEdge, narrowsEdge, isCoastal, isCove, teeRadius, sandRadius, cutsFor } from './cove.js'
@@ -45,6 +46,9 @@ export const tidelineFull = {
   name: 'Tideline 18',
   holes: [...tideline.holes, ...tidelineBack.holes],
 }
+export const timberfallFull = { name: 'Timberfall Ridge 18', holes: timberfallPlans.map(p=>p.hole) }
+export const timberfall = { name: 'Timberfall Ridge', holes: timberfallFull.holes.slice(0,9) }
+export const timberfallBack = { name: 'Timberfall Back Nine', firstHole: 10, holes: timberfallFull.holes.slice(9) }
 export function holeNumber(course, index) {
   if (course.holes.length === 1 && Number.isInteger(course.practice)) return course.practice
   if (course.holes.length === 9 && course.firstHole === 10) return index + 10
@@ -94,7 +98,18 @@ if (tidelineFull.holes.length === 18) {
   rankedCourses.set('back', tidelineBack)
   rankedCourses.set('full', tidelineFull)
 }
+rankedCourses.set('timberfall', timberfall)
+rankedCourses.set('timberback', timberfallBack)
+rankedCourses.set('timberfull', timberfallFull)
 rankedCourses.set('stock', coastalNine)
+
+// Use the physical nine for practice, replay links and individual hole records.
+export function practiceRoute(layout) {
+  if (!layout) return
+  for (const [id, course] of rankedCourses) {
+    if (course.holes.length === 9 && course.holes.some(h=>h.layout===layout)) return id
+  }
+}
 export function blankHole(i) {
   return hole('Hole ' + i, 4,[0,-300],[[0,-100],[0,-200]],[],[],[])
 }
@@ -150,7 +165,9 @@ export function coastline(h) {
   }
 }
 export function lie(h,p,edge=coastline(h)) {
-  const waterPoint=survey(h)?.waterPoint?.(p.x,p.z) ?? p
+  const plan = survey(h)
+  if (plan?.margin?.(p.x, -p.z) < 0) return 'Water'
+  const waterPoint=plan?.waterPoint?.(p.x,p.z) ?? p
   if(p.x>edge.shoreAt(p.z) || p.x < (edge.westAt?.(p.z) ?? -Infinity) ||
     p.z<edge.landEnd(p.x) || h.water.some(a=>inside(waterPoint,a))) return 'Water'
   if (isCoastal(h)) {
