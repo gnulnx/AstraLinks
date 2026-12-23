@@ -71,6 +71,7 @@ export function dailyHoleResult(daily, game) {
 
 export function sanitizeShot(input) {
   return {
+    ...(input.trainMs !== undefined && { trainMs: input.trainMs }),
     aim: input.aim,
     club: input.club,
     power: input.power,
@@ -91,6 +92,7 @@ export function shotsEqual(a, b) {
       x.club !== y.club ||
       x.power !== y.power ||
       x.timing !== y.timing ||
+      x.trainMs !== y.trainMs ||
       (x.spin ?? 'none') !== (y.spin ?? 'none')
     )
       return false

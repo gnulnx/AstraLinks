@@ -26,7 +26,7 @@ export function surfaceContacts(hole, height, shot) {
   if (air.tree || air.wall || !(air.travel > 0)) return contacts
   const end = lie(hole, air.end)
   if (end !== 'Bunker' && end !== 'Green') return contacts
-  const angle = bearing(from, air.end)
+  const angle = bearing(air.rail?.hits.at(-1).position ?? from, air.end)
   const slope = gradient(height, air.end.x, air.end.z)
   const grade = slope.x * Math.sin(angle) - slope.z * Math.cos(angle)
   const carry = distance(from, air.end)

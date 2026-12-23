@@ -3,6 +3,8 @@ import { survey } from './headland.js'
 import { isCoastal } from './cove.js'
 import { bearing, distance, lie } from './course.js'
 import { createTerrain } from './terrain.js'
+import { trainPeriod } from './rail.js'
+import { ricochetPoint, traceRail } from './ricochet.js'
 export const clubs = [
   { name: 'Driver', yards: 250, loft: 0.18 },
   { name: '3 Wood', yards: 215, loft: 0.21 },
@@ -80,17 +82,22 @@ export function newRound(course, count = 1, wind = newWind()) {
     })),
   }
 }
+function approach(from, air, elapsed) {
+  // Linger at launch to let the viewer cross the lip with the ball.
+  const progress = air.chase ? elapsed * (1 - 0.58 * (1 - elapsed) ** 3) : elapsed
+  return {
+    ...carryPoint(from, air.end, progress, air.bend),
+    y: arcHeight(air.launch, air.peak, progress * air.travel),
+  }
+}
 export function sampleShot(s, f) {
   const end = s.water?.contact ?? s.reaction?.roll
   const t = Math.max(0, Math.min(1, end ? (f * s.duration) / end : f))
   if (s.air && t < s.air.fraction) {
     const elapsed = t / s.air.fraction
-    // Linger at launch to let the viewer cross the lip with the ball.
-    const progress = s.air.chase ? elapsed * (1 - 0.58 * (1 - elapsed) ** 3) : elapsed
-    return {
-      ...carryPoint(s.from, s.air.end, progress, s.air.bend),
-      y: arcHeight(s.air.launch, s.air.peak, progress * s.air.travel),
-    }
+    return s.air.rail
+      ? ricochetPoint(s.air.rail, elapsed, (air, t) => approach(s.from, air, t))
+      : approach(s.from, s.air, elapsed)
   }
   if (t === 1) return { ...s.to }
   if (s.water?.drop && t >= s.water.fall) {
@@ -144,10 +151,12 @@ function traceCarry(hole, terrain, from, target, peak, direction) {
   const launch = terrain.height(from.x, from.z) + 0.09
   const maxTravel = 1.55
   const steps = Math.max(8, Math.ceil(distance(from, target) * maxTravel * 2.5))
-  const groundContact = 0.04, treeHeight = 9
+  const groundContact = 0.04,
+    treeHeight = 9
 
   function finish(air, contactStep) {
-    const rightX = Math.cos(direction), rightZ = Math.sin(direction)
+    const rightX = Math.cos(direction),
+      rightZ = Math.sin(direction)
     const drift = (air.end.x - from.x) * rightX + (air.end.z - from.z) * rightZ
     if (Math.abs(drift) < 1e-8) return air
     const bend = { x: drift * rightX, z: drift * rightZ }
@@ -180,6 +189,11 @@ function traceCarry(hole, terrain, from, target, peak, direction) {
       return finish({ end, launch, peak, travel, tree: true }, i)
   }
 }
+function carryTime(from, air) {
+  const yards = distance(from, air.end)
+  air.chase = yards > 65
+  return 580 + (air.chase ? 330 : 280) * Math.sqrt(yards)
+}
 // The server sends one timed path. The two clients can join it at different
 // frames without having to infer a bounce or the time of a splash locally.
 function timeShot(s, h, terrain, result, rollDirection) {
@@ -195,8 +209,7 @@ function timeShot(s, h, terrain, result, rollDirection) {
     air.bounce = Math.min(0.27, air.peak * 0.04)
     rollMs = 330 + ((s.path.length - 1 - result.hopSamples) * 460) / 30
   }
-  if (air) air.chase = distance(from, landing) > 65
-  const carryMs = air ? 580 + (air.chase ? 330 : 280) * Math.sqrt(distance(from, landing)) : 0
+  const carryMs = air ? (air.rail?.duration ?? carryTime(from, air)) : 0
   let contact = carryMs + rollMs
   if (air && !air.hopSamples && run > 0.1 && !penalty && lie(h, landing) !== 'Bunker')
     air.bounce = Math.min(lie(h, landing) === 'Rough' ? 0.14 : 0.78, run * 0.09, air.peak * 0.05)
@@ -204,8 +217,11 @@ function timeShot(s, h, terrain, result, rollDirection) {
     const rim = result.rim ?? landing
     // Alpine banks meet their waterline continuously, including streams
     // above zero. Only a sea cliff needs a second fall down to sea level.
-    const drop = terrain.plan?.alpine ? 0
-      : air?.wall ? arcHeight(air.launch, air.peak, air.travel) : terrain.height(rim.x, rim.z)
+    const drop = terrain.plan?.alpine
+      ? 0
+      : air?.wall
+        ? arcHeight(air.launch, air.peak, air.travel)
+        : terrain.height(rim.x, rim.z)
     if (!run) rollMs = 0
     contact = carryMs + rollMs + (drop ? 790 : 0)
     if (drop) {
@@ -284,6 +300,15 @@ export function takeShot(course, r, input) {
   const h = course.holes[r.hole],
     p = r.players[r.active],
     from = { ...p.ball }
+  if (
+    input.trainMs !== undefined &&
+    (h.layout !== 'trestle' ||
+      !Number.isInteger(input.trainMs) ||
+      input.trainMs < 0 ||
+      input.trainMs >= trainPeriod)
+  )
+    return null
+  const trainMs = h.layout === 'trestle' ? (input.trainMs ?? 0) : undefined
   const miss = (Math.sign(timing) * Math.max(0, Math.abs(timing) - 0.14)) / 0.86
   const direction = aim + miss * (club === 5 ? 0.16 : 0.32)
   const length =
@@ -306,17 +331,40 @@ export function takeShot(course, r, input) {
   const reach = distance(from, target)
   const travel = Math.max(reach, Number.EPSILON)
   const rollDirection = { x: (target.x - from.x) / travel, z: (target.z - from.z) / travel }
-  const air = putt
+  const carry = putt
     ? null
-    : traceCarry(h, terrain, from, interpolate(from, target, CARRY_SCALE), length * clubs[club].loft, direction)
+    : traceCarry(
+        h,
+        terrain,
+        from,
+        interpolate(from, target, CARRY_SCALE),
+        length * clubs[club].loft,
+        direction,
+      )
+  const deflection =
+    carry && trainMs !== undefined
+      ? traceRail(h, terrain, from, carry, trainMs, carryTime(from, carry), (a, t) => approach(from, a, t))
+      : null
+  const air = deflection?.air ?? carry
+  const landingDirection = deflection?.direction ?? rollDirection
   const landing = air?.end ?? from
   const result = air?.tree
     ? { to: landing, tree: true }
-    : traceRoll(h, terrain, from, landing, rollDirection, reach, air, spin)
+    : traceRoll(
+        h,
+        terrain,
+        from,
+        landing,
+        landingDirection,
+        deflection?.reach ?? reach,
+        air,
+        deflection ? 'none' : spin,
+      )
   const { to, sunk, tree } = result
   let penalty = result.penalty
   const s = { from, to, air, putt, club, power, spin, address: aim, aim: direction }
-  timeShot(s, h, terrain, result, rollDirection)
+  if (trainMs !== undefined) s.trainMs = trainMs
+  timeShot(s, h, terrain, result, landingDirection)
   if (Math.abs(to.x) > 212 || to.z > 78 || to.z < -590) penalty = true
   if (!penalty && !tree) finishShot(s, h, result, p.strokes + 1)
   p.strokes = Math.min(12, p.strokes + (penalty ? 2 : 1))
@@ -333,6 +381,11 @@ export function takeShot(course, r, input) {
           : Math.round(distance(from, to)) + ' yd · ' + lie(h, to)
   if (!sunk && !p.done && !penalty && !tree && input.timing !== undefined)
     r.last = (miss < 0 ? 'Early' : miss > 0 ? 'Late' : 'Clean strike') + ' · ' + r.last
+  if (deflection)
+    r.last =
+      (air.rail.hits.some((hit) => hit.car !== undefined) ? 'Train ricochet' : 'Off the bridge') +
+      ' · ' +
+      r.last
   if (p.done) p.scores.push(p.strokes)
   const next = (r.active + 1) % r.players.length
   if (r.players.every((v) => v.done)) r.stage = 'card'

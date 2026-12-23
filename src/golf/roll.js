@@ -25,7 +25,7 @@ export function gradient(height, x, z) {
 // Retained horizontal energy after the first impact. Incidence is relative
 // to the landing face, so hitting an upslope buries a ball more deeply.
 export function impactSteepness(air, grade, reach) {
-  const descent = (4 * air.peak * (2 * air.travel - 1)) / Math.max(0.01, 0.91 * reach)
+  const descent = air.rail?.descent ?? (4 * air.peak * (2 * air.travel - 1)) / Math.max(0.01, 0.91 * reach)
   return Math.min(1, Math.max(0, (descent + grade - 0.73) / 0.56))
 }
 function impact(surface, air, grade, reach) {
