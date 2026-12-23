@@ -1,3 +1,4 @@
+import { track, coach, trainAt, flyoverTrainMs } from './rail.js'
 import { cascade } from './cascade.js'
 import { Reflector } from 'three/addons/objects/Reflector.js'
 import * as T from 'three'
@@ -226,7 +227,7 @@ export function buildValley(world, hole, terrain, grass) {
     ])
     animate.push(meadow(world, land, ground))
   }
-  if (id === 4) animate.push(trestle(world, land))
+  const train = id === 4 ? trestle(world, land) : null
   if (id === 5) {
     animate.push(eddy(world, land, cliffs, r))
     for (let i = 0; i < 22; i++) {
@@ -349,12 +350,13 @@ export function buildValley(world, hole, terrain, grass) {
     dispose() {
       mirror?.dispose()
     },
-    update(time, wind, camera, position, finish, flyover) {
+    update(time, wind, camera, position, finish, flyover, trainMs) {
       start ??= time
       sky.position.copy(camera.position)
       ball.value.copy(position)
       uniforms.breeze.value.set(Math.sin(wind.heading), -Math.cos(wind.heading)).multiplyScalar(wind.mph / 15)
       clock.value = time - start
+      if (train) train(flyover == null ? (trainMs ?? clock.value * 1000) : flyoverTrainMs(flyover))
       for (const move of animate) move(flyover == null ? clock.value : flyover * 7, finish)
     },
   }
@@ -508,29 +510,70 @@ function meadow(world, land, ground) {
   return (time) => heads.forEach((head, i) => (head.rotation.z = 0.42 * Math.sin(0.89 * time + 2 * i) - 0.1))
 }
 function trestle(world, land) {
-  const wood = '#875334'
-  for (let x = -224; x <= -44; x += 12) {
-    for (const n of [238, 242]) {
-      land.box(wood, x, 10, n, 0.9, 32, 1)
-      if (x !== -68 && x !== -56)
-        for (const s of [-1, 1]) land.beam(wood, [x, 24, n], [x + s * 6, 0, n], 0.65)
-      land.box(wood, x, 25, n, 12.1, 1.6, 0.83)
+  const wood = '#885433',
+    n = -track.z,
+    height = track.rail
+  for (let x = track.west + 6; x < track.east; x += 12) {
+    for (const side of [-1, 1]) {
+      const z = n + 2 * side
+      land.box(wood, x, 10, z, 0.89, 32, 0.88)
+      land.box('#693720', x, 24.88, z, 12.1, 1.78, 0.84)
+      land.box('#ac6e43', x, 17, z, 12, 0.47, 0.38)
+      for (const s of [-1, 1]) {
+        land.beam('#7e492b', [x, 24, z], [x + s * 6, 9, z], 0.55)
+        land.beam(wood, [x, 17, z], [x + s * 6, 0, z + side * 1.2], 0.52)
+      }
     }
-    land.box('#43342b', x, 26, 240, 12.2, 0.64, 6)
+    land.box('#4c3627', x, 25.98, n, 12.04, 0.54, 5.6)
+    for (let i = 0; i < 11; i++) land.box('#906449', x - 5.5 + i * 1.09, 26.28, n, 0.5, 0.16, 5.2)
   }
-  const freight = model(world)
-  for (let i = 0; i < 5; i++) {
-    const x = i * 13
-    freight.box([red, '#cc9628', '#147675', '#af4322'][i % 4], x, 2.84, 0, 12, 4.3, 4.1)
-    freight.box(iron, x, 5.08, 0, 12.3, 0.34, 4.36)
-    for (const t of [-1, 1]) {
-      freight.box(iron, x, 1, 2 * t, 10, 0.78, 0.38)
-      for (let j = -4; j <= 4; j += 2)
-        freight.box(i ? timber : glass, x + j, 3.6, 2.1 * t, i ? 0.15 : 1.6, 2, 0.18)
+  for (const side of [-1, 1]) {
+    land.box(
+      '#686a69',
+      (track.west + track.east) / 2,
+      height - 0.1,
+      n + 1.39 * side,
+      track.east - track.west,
+      0.2,
+      0.19,
+    )
+    const x = side < 0 ? track.west + 0.25 : track.east - 0.25
+    land.box(iron, x, 26.87, n, 0.48, 1.1, 4.8)
+    land.box('#ffd084', x, 27.25, n, 0.52, 0.14, 4.82)
+  }
+  const cars = model(world)
+  const wheel = new T.CylinderGeometry(0.48, 0.48, 0.3, 12)
+  const turn = new T.Quaternion().setFromAxisAngle(V(1, 0, 0), Math.PI / 2)
+  for (let i = 0; i < track.count; i++) {
+    const x = track.spacing * i,
+      cab = i === 0 || i === track.count - 1
+    const paint = cab ? '#db321c' : i === 2 ? '#166765' : '#bd7720'
+    for (const [part, { y, width, height, depth }] of Object.entries(coach))
+      cars.box(part === 'body' ? paint : part === 'roof' ? '#405561' : iron, x, y, 0, width, height, depth)
+    if (i) cars.box(iron, x - track.spacing / 2, 1, 0, 1.2, 0.24, 0.48)
+    for (const s of [-1, 1]) {
+      const face = 2.07 * s
+      cars.box(cream, x, 2.09, face, 11.96, 0.23, 0.076)
+      cars.box('#f0af4a', x, 4.54, face, 12, 0.13, 0.076)
+      for (let j = -3; j <= 3; j++) {
+        const u = x + 1.61 * j
+        cars.box(iron, u, 3.37, face, 1.36, 1.53, 0.08)
+        cars.box('#638e9d', u, 3.46, face + s * 0.05, 1.19, 1.14, 0.05)
+        cars.box('#accbd1', u, 3.86, face + s * 0.08, 1.18, 0.14, 0.025)
+      }
+      for (const dx of [-4.5, -3.15, 3.15, 4.5]) {
+        cars.solid('#1d262c', x + dx, 0.48, 1.47 * s, 1, 1, 1, wheel, turn)
+        cars.solid('#7b7e78', x + dx, 0.48, 1.64 * s, 0.53, 0.35, 0.53, wheel, turn)
+      }
+      if (cab) {
+        const end = x + (i === 0 ? -6 : 6)
+        cars.box(glass, end, 3.4, s * 0.9, 0.045, 1.5, 1.62)
+        cars.box('#fffbd3', end, 1.98, s * 1.39, 0.13, 0.37, 0.48)
+      }
     }
   }
-  const train = freight.finish()
-  return (time) => train.position.set(-211 + ((time * 14 + 68) % 112), 26.4, -240)
+  const train = cars.finish()
+  return (ms) => train.position.set(trainAt(ms).x, height, track.z)
 }
 function eddy(world, land, cliffs, r) {
   cliffs.rock('#667083', 56, 0, 204, 6, 5.5, 6)

@@ -10,7 +10,7 @@ const frames = {
   firstcar: 0.385,
   moraine: 0.24,
   meadow: 0.35,
-  trestle: 0.21,
+  trestle: 0.51,
   logjam: 0.58,
   fork: 0.395,
   spillway: 0.36,
