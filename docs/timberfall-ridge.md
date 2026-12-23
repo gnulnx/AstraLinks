@@ -21,6 +21,8 @@ The cable frames the notch from 1 and crosses under 13. The first long view of t
 
 ## Local preview
 
+[Bell Meadow sand save](http://127.0.0.1:4188/?practice=meadow&drill=sand) · [Bridal Veil](http://127.0.0.1:4188/?practice=veil) · [Stillwater](http://127.0.0.1:4188/?practice=stillwater) · [The Trestle](http://127.0.0.1:4188/?practice=trestle)
+
 [All 18](http://127.0.0.1:4188/?course=timberfull) · [Front 9](http://127.0.0.1:4188/?course=timberfall) · [Back 9](http://127.0.0.1:4188/?course=timberback)
 
 Select Quick play, or follow a hole name below and select Practice solo. Press **V** or tap **Fly over hole** at the tee. To restart the preview from the repository root with Node 24 and dependencies installed, run
@@ -32,7 +34,19 @@ HOST=127.0.0.1 PORT=4188 ASTRALINKS_DATA="$PWD/data/timberfall-preview" node ser
 
 This keeps the server on this Mac and its database separate. The route IDs are `timberfall`, `timberback` and `timberfull`. Each has its own round board. The 18-hole route references each nine’s physical holes for individual records. Daily Hole still uses Tideline’s front nine.
 
-## Review log
+## December 23 handoff
+
+Work is on the local `timberfall-ridge` branch, starting at `790f67d`. Use `git log --oneline 790f67d..HEAD` to list the checkpoints. No push or hosted release.
+
+- `c08f98a` rebuilds the alpine scenery and ground materials. Try **V** at Bridal Veil and Stillwater. The [texture credits](../public/golf/CREDITS.txt) include the source prompts.
+- `2565342` updates all 18 Practice previews. Run `node scripts/timberfall-art.mjs` for all of them or append layout names to update individual holes.
+- `4550f3d` adds the shared impact system, bunker camera, sand sound and practice link. A real 5 iron leaves a 23-yard bunker shot in an 8 mph crosswind. Try a wedge at about 30% power, six degrees left of the pin. Play again repeats the setup. Normal Practice starts on the tee.
+
+The surface effects use the recorded shot, slope and wind. Fresh marks sit on the rendered triangles, last for the current hole and are capped at 16. They don't change the lie, score or roll. Putts don't cut turf. Reduced motion skips the opening shot in the sand drill.
+
+At this checkpoint all 126 unit tests, the 8,974-shot greenside sweep and three complete Practice passes passed on this Mac. The browser run passed through the putting lab, then the existing software-rendered touch check reported Stroke 4 instead of 3 on Stormbreak. See remaining review below. The next task is the full train crossing and ball deflections on No. 4.
+
+## Original routing review
 
 Started with 13, 6 and 9. Compared tee, approach, cup and sampled flyover frames for all 18 against Tideline 10–18 at desktop, portrait (390 × 844) and short landscape (780 × 360) sizes. Each still links to the in-engine frame used for Practice. Yardages are horizontal tee-to-pin distances rounded per hole. Elevation comes from the same terrain heights the ball uses.
 
