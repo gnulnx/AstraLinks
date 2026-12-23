@@ -2,6 +2,7 @@ import * as T from 'three'
 import { teeRadius, sandRadius } from './cove.js'
 import { addMesh, geometry, TAU, random } from './geometry.js'
 import { grain } from './cove-water.js'
+import { lakeShader, stoneShader } from './alpine-materials.js'
 
 // Helper to split a large static mesh into spatial Z-band chunks for frustum culling
 // while sharing a single material.
@@ -49,7 +50,7 @@ function smoothstep(edge0, edge1, x) {
 // Densify rows and columns tightly over playable greens/perimeters (matching or
 // beating uniform fine tessellation) while keeping distant rough lean and split
 // into frustum-cullable Z-bands.
-export function buildLand(world, hole, terrain, grass, clock, puttingLab = false) {
+export function buildLand(world, hole, terrain, grass, clock, puttingLab = false, limestone = null) {
   const {
     height,
     greenRadius,
@@ -90,6 +91,11 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       gMinX = Math.min(gMinX, b.x - b.rx * 1.3)
       gMaxX = Math.max(gMaxX, b.x + b.rx * 1.3)
     }
+    // At Bridal Veil and Stillwater the water wraps around the green.
+    // Keep both edges of the inlet on the dense part of the grid.
+    if (hole.layout === 'veil') gMaxX = 66
+    if (hole.layout === 'stillwater') gMinX = -76
+    if (hole.layout === 'snowmelt') gMinX = -89
   }
   const greenLo = gMinX - 3
   const greenHi = gMaxX + 3
@@ -134,6 +140,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       }
       if (x - corHi < 28) corHi = x
     }
+    if (hole.layout === 'veil') corHi = Math.max(corHi, 69)
+    if (hole.layout === 'snowmelt' && z < -348) corLo = Math.min(corLo, -91)
     const focusLo = corLo + (greenLo - corLo) * greenFocus
     const focusHi = corHi + (greenHi - corHi) * greenFocus
     const midFrac = 0.7 + 0.19 * greenFocus
@@ -148,7 +156,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)
       pos.push(px, y, z)
-      if (terrain.plan?.alpine) bank.push(terrain.plan.margin?.(px,-z) ?? 100)
+      if (terrain.plan?.alpine) bank.push(terrain.plan.margin?.(px,-z) ?? 100,
+        y - (terrain.plan.level?.(px, -z) ?? 0))
       cut.push(
         teeRadius(px, z),
         apronRadius(px, z),
@@ -189,6 +198,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   // Compute seamless vertex normals once on the continuous surface before chunking.
   const fullGround = geometry(pos, faces)
   const fullNormals = fullGround.attributes.normal.array
+  const bunkerUniforms = new Float32Array(12 * 4)
+  hole.bunkers.slice(0, 12).forEach((b, i) => bunkerUniforms.set([b.x, b.z, b.rx, b.rz], i * 4))
 
   // Integrate directional shadow sampling directly into the terrain shader so we
   // never have to submit the entire terrain mesh a second time with ShadowMaterial.
@@ -209,20 +220,23 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       bog: { value: hole.layout === 'bog' },
       quarry: { value: ['quarry', 'cathedral', 'staircase'].includes(hole.layout) },
       grass: { value: grass },
+      limestone: { value: limestone },
+      bunkers: { value: bunkerUniforms },
+      bunkerCount: { value: hole.bunkers.length },
     },
     vertexShader: `
       #include <common>
       #include <shadowmap_pars_vertex>
       #ifdef ALPINE
-        attribute float bank;
-        varying float shore;
+        attribute vec2 bank;
+        varying vec2 margin;
       #endif
       attribute vec4 cut;
       varying vec3 p, norm;
       varying vec4 mask;
       void main(){
         #ifdef ALPINE
-          shore=bank;
+          margin=bank;
         #endif
         p=position; norm=normal; mask=cut;
         vec3 transformed=position;
@@ -240,11 +254,14 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
       #include <shadowmask_pars_fragment>
       ` +
       grain +
+      (terrain.plan?.alpine ? stoneShader + lakeShader : '') +
       `
       #ifdef ALPINE
-        varying float shore;
+        varying vec2 margin;
       #endif
       uniform int holeId;
+      uniform int bunkerCount;
+      uniform vec4 bunkers[12];
       uniform vec2 distantFlag;
       uniform bool woodland; uniform bool marsh; uniform bool hayfield; uniform float clock; uniform bool bog; uniform bool quarry; uniform sampler2D grass;
       varying vec3 p,norm;
@@ -283,17 +300,53 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
           turf = vec3(.481,.635,.258) + .059*stripe.x + .038*stripe.y;
         #endif
         col=mix(col,turf,green);
-        float sand=insideCut(mask.w);
-        col=mix(col,vec3(.34,.31,.13),insideCut(mask.w/1.072));
-        col=mix(col,vec3(.89,.76,.52),sand);
+        // Re-evaluate sandRadius at the boundary instead of drawing the
+        // straight edges of interpolated triangles across a curved bunker.
+        float radius=mask.w;
+        if(radius<1.4 && bunkerCount<=12){
+          radius=3.;
+          for(int i=0;i<bunkerCount;i++){
+            vec2 b=(q-bunkers[i].xy)/bunkers[i].zw;
+            b.y+=.6*b.x*b.x;
+            radius=min(radius,length(b));
+          }
+        }
+        float sand=insideCut(radius);
+        float lip=insideCut(radius/1.029);
+        if(radius<1.1){
+          // Fine rake teeth within wider sweeps. Filter by projected spacing
+          // so the furrows disappear cleanly when the camera climbs.
+          float sweep=dot(q,vec2(.83,.56))+.24*sin(q.y*.74)+.06*noise(q*.68);
+          float phase=82.*sweep;
+          float teeth=(sin(phase)+.31*sin(phase*2.))*(1.-smoothstep(.45,3.,fwidth(phase)));
+          float rake=(.021*teeth+.013*sin(sweep*8.14))*(1.-smoothstep(8.,45.,d));
+          float grains=(hash(floor(q*89.))-.5)*.12*exp(-d*.1);
+          float edge=smoothstep(.83,1.02,radius+.035*(fleck-.5));
+          vec3 sandColor=mix(vec3(.80,.705,.535),vec3(.93,.84,.675),mottle);
+          sandColor+=rake+grains+.038*(noise(q*8.)-.5);
+          sandColor*=1.-.19*edge;
+          col=mix(col,vec3(.24,.26,.126)+.13*fleck,lip);
+          col=mix(col,sandColor,sand);
+        }
         #ifdef DUSK
           col*=vec3(1.08,.963,.93);
         #endif
-        float light=sun-.63+green*(slope-.33)*1.39;
+        float light=mix(sun-.63+green*(slope-.33)*1.39,.33*(slope-.31),sand);
         col*=vec3(.97,.98,1.02)+light*vec3(.91,.68,.35);
         col*=1.+(detail-.22)*mix(.68,.31,green)+.11*stipple*exp(-d*.07);
         col*=.94+.08*noise(q*.77)+.038*fleck;
-        col+=vec3(.122,.091,.015)*smoothstep(-54.,-12.,q.x)*(1.-smoothstep(-18.,4.,q.x))*fringe;
+        col+=vec3(.102,.075,.013)*smoothstep(-54.,-12.,q.x)*(1.-smoothstep(-18.,4.,q.x))*fringe*(1.-sand)*(1.-green);
+        if(green>0. && d<38.){
+          // A cross-cut nap and small, irregular, healed pitch marks. Keep
+          // these much lighter than fresh damage and clear of the cup.
+          vec2 cut=mat2(.8,.6,-.6,.8)*q;
+          vec2 cell=floor(cut/3.);
+          vec2 offset=fract(cut/3.)-.2-.6*vec2(hash(cell),hash(cell+83.));
+          float nick=length(offset)*3.+.024*noise(q*62.);
+          float wear=(1.-smoothstep(.035,.096,nick))*step(.61,hash(cell-8.))*smoothstep(.15,.23,mask.z);
+          float nap=.011*sin(cut.x*2.7)+.045*(noise(cut*vec2(73.,34.))-.5);
+          col+=green*(nap-wear*vec3(.048,.115,.045))*(1.-smoothstep(12.,38.,d));
+        }
         if(woodland){
           col=mix(col,vec3(.13,.26,.105)+mottle*.18,(1.-fringe)*(1.-sand)*.84);
           float ray=smoothstep(.5,.92,noise(vec2(q.x*.09+q.y*.16,clock*.041)));
@@ -318,28 +371,36 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
           col+=vec3(.38,.3,.1)*smoothstep(.76,.89,ripple);
         }
         #ifdef ALPINE
+          // Mixed bank triangles may extend several feet above the pool.
+          // Never paint moving water up the side of the cliff.
+          float shore=margin.y>.08 ? max(margin.x,margin.y) : margin.x;
           if(norm.y<.78){
-            float seam=noise(vec2(q.x+q.y*.2,p.y*2.+q.x*.35));
-            vec3 stone=mix(vec3(.13,.19,.27),vec3(.60,.61,.61),.25*seam+.5*sun+.22*mottle);
+            vec3 stone=bedrock(p,normalize(norm));
             col=mix(stone,col,smoothstep(.62,.78,norm.y));
           }
           col=mix(col,vec3(.14,.34,.22)*(.73+.6*mottle),.63*(1.-fringe)*(1.-green)*(1.-sand)*smoothstep(.76,.9,norm.y));
-          col*=.84+.18*mottle+.13*fleck;
+          col*=mix(.81+.18*mottle+.11*fleck,.99,sand);
+          col*=mix(vec3(1.),vec3(.95,.99,1.10),fringe*(1.-sand));
           if(holeId==14){
             col*=.68+.32*smoothstep(-30.,30.,q.x+q.y*.22+85.*sin(clock*.24));
           } else if(holeId>=16){
-            col*=vec3(1.14,.93,.89);
+            vec3 dusk=col*vec3(1.06,.89,.88)+vec3(.032,.003,.053);
+            col=mix(dusk,col*vec3(1.03,.94,.89),max(sand,green)*.82);
           }
           // A nearby hole seen across the valley follows the rendered hillside.
           float farGreen=length((vec2(q.x,-q.y)-distantFlag)/vec2(14.,10.));
           col=mix(turf,col,smoothstep(.96,1.04,farGreen));
           if(shore<2.){
-            vec3 gravel=mix(vec3(.28,.28,.31),vec3(.92,.83,.67),noise(q*3.));
-            col=mix(gravel,col,smoothstep(.25,2.,shore));
+            // Disturb only the wet gravel. The measured edge and lie stay put.
+            float pebbles=noise(q*1.85)+.4*noise(q*7.4);
+            float beach=shore+.68*(pebbles-.7);
+            vec3 gravel=mix(vec3(.20,.24,.26),vec3(.83,.74,.62),noise(q*3.));
+            gravel*=.77+.27*pebbles;
+            col=mix(gravel,col,smoothstep(.22,2.,beach));
             if(shore<0.){
-              float wave=noise(q*vec2(.44,2.7)+vec2(0.,clock*.58));
-              vec3 water=mix(vec3(.035,.32,.43),vec3(.13,.79,.78),.18+.18*wave+.64*exp(.12*shore));
               if(holeId==8 || holeId==17) discard;
+              float wave=noise(q*vec2(.44,2.7)+vec2(0.,clock*.58));
+              vec3 water=mix(lakeColor(p,clock),vec3(.13,.79,.78),.73*exp(.18*shore));
               if((holeId>=4 && holeId<=7) || holeId==9 || holeId==12){
                 float speed=2.6;
                 if(holeId==6){
@@ -347,12 +408,12 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
                 } else if(holeId==7){
                   speed*=smoothstep(-380.,-275.,q.y);
                 }
-                vec2 flow=vec2(q.x*.81,q.y*.47-clock*speed);
-                float foam=noise(flow+noise(flow*.42)*3.);
-                water=mix(water,vec3(.92,1.,.99),smoothstep(.63,.93,foam)*min(1.,speed*.45));
+                vec2 run=holeId==9 && q.y>-123. ? vec2(q.y,-q.x) : q;
+                vec2 flow=vec2(run.x*.94,run.y*.53-clock*speed);
+                float foam=.63*noise(flow+noise(flow*.42)*3.)+.37*noise(flow*vec2(4.8,2.6));
+                water=mix(water,vec3(.92,1.,.99),smoothstep(.57,.87,foam)*min(1.,speed*.41));
               }
-              water+=.25*smoothstep(.81,.91,wave);
-              col=mix(water,vec3(.83,1.,.97),smoothstep(-.9,-.06,shore-.52*wave));
+              col=mix(water,vec3(.83,1.,.97),smoothstep(-.9,-.06,beach-.52*wave));
             }
           }
         #endif
@@ -364,6 +425,10 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
           col=mix(col,granite*(.9+.22*fleck-.23*split),1.-smoothstep(.49,.8,norm.y));
         }
         vec3 outCol=haze(col,d);
+        #ifdef ALPINE
+          vec3 air=holeId>=16?vec3(.57,.42,.48):vec3(.49,.66,.77);
+          outCol=mix(col,air,.56*smoothstep(55.,650.,d)*step(0.,shore));
+        #endif
         #ifdef USE_SHADOWMAP
           float shadowFactor=1.-getShadowMask();
           outCol=mix(outCol,vec3(.0627,.1569,.2275),.49*shadowFactor);
@@ -371,6 +436,8 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
         gl_FragColor=vec4(outCol,1.);
       }`,
   })
+  // clearWorld releases shader-owned maps with their terrain material.
+  if (limestone) grassMat.map = limestone
 
   // Split into contiguous Z-band chunks sharing boundary rows (zero seams, full frustum culling).
   const stride = across + 1
@@ -396,12 +463,13 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     const g = new T.BufferGeometry()
     g.setAttribute('position', new T.BufferAttribute(chunkPos, 3))
     g.setAttribute('normal', new T.BufferAttribute(chunkNorm, 3))
-    if (bank.length) g.setAttribute('bank',new T.Float32BufferAttribute(bank.slice(vStart,vStart+vCount),1))
+    if (bank.length) g.setAttribute('bank',new T.Float32BufferAttribute(bank.slice(vStart*2,(vStart+vCount)*2),2))
     g.setAttribute('cut', new T.BufferAttribute(chunkCut, 4))
     g.setIndex(chunkFaces)
     g.computeBoundingSphere()
     g.computeBoundingBox()
     const mesh = addMesh(world, g, grassMat)
+    mesh.userData.playingSurface = true
     mesh.receiveShadow = true
   }
   fullGround.dispose()

@@ -112,8 +112,8 @@ export function courseCamera(
   if (alpine) pitch -= 0.07 * address
   if (alpine && address && height(tee.x, tee.z) - height(pin.x, pin.z) > 80) {
     lift += 8.1 * address
-    pitch += 0.38 * address
-    fov += 12 * address
+    pitch += (0.41 - portrait * 0.09 + .048 * smooth(aspect,1.9,2.2)) * address
+    fov += 22 * address
   }
   let y = ground
   if (mode === 'flight' && shot) {
