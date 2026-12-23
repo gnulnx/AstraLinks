@@ -16,7 +16,8 @@ import {
 } from '../src/golf/course.js'
 import { sandRadius } from '../src/golf/cove.js'
 import { newRound, nextHole, sampleShot, setupShot, takeShot } from '../src/golf/round.js'
-import { courseCamera } from '../src/golf/camera.js'
+import { courseCamera, frameTee } from '../src/golf/camera.js'
+import { ballCenter, hudBounds } from '../src/golf/greenside.js'
 import { createTerrain } from '../src/golf/terrain.js'
 import { playbackFraction } from '../src/golf/swing.js'
 import { scoreLink, sharedWind } from '../src/golf/share.js'
@@ -484,6 +485,44 @@ test('Fork map, automatic aim, bailout and stroke-and-distance relief agree on b
       const bailout = takeShot(c, r, stroke(h, player.ball, [-33, 3, 100]))
       assert.ok(!bailout.water && bailout.to.x < 0)
       assert.equal(lie(h, bailout.to), 'Fairway')
+    }
+  }
+})
+
+test('All 18 tees clear the phone controls and keep the original view when there is room', () => {
+  for (const hole of holes) {
+    const { tee, pin, layout } = hole
+    const { height } = createTerrain(hole)
+    const ball = ballCenter(new Vector3(), tee, height(tee.x, tee.z))
+    for (const [width, screen, top, controls] of [
+      [390, 844, 62, 665],
+      [390, 664, 0, 494],
+      [320, 568, 0, 401],
+      [780, 360, 0, 253],
+      [750, 340, 0, 233],
+    ]) {
+      const canvas = { width, top, height: screen - top }
+      const { minY } = hudBounds(canvas, [], { top: controls }, 16)
+      const camera = new PerspectiveCamera(45, width / canvas.height)
+      const look = new Vector3()
+      camera.fov = courseCamera(
+        camera.position, look, camera.aspect, height, tee, bearing(tee, pin), 'aim', 0, null, tee, false, pin, true,
+      )
+      const project = () => {
+        camera.lookAt(look)
+        camera.updateMatrixWorld()
+        camera.updateProjectionMatrix()
+        return ball.clone().project(camera).y
+      }
+      const original = project()
+      const fov = camera.fov
+      camera.fov = frameTee(camera.position, look, fov, ball, minY)
+      const y = project()
+      assert.ok(y >= minY - 1e-6 && y < 0, layout + ' at ' + width + 'x' + screen)
+      if (original >= minY) {
+        assert.equal(camera.fov, fov)
+        assert.equal(y, original)
+      }
     }
   }
 })

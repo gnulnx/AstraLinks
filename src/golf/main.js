@@ -375,11 +375,11 @@ if (builderEnabled) {
 function playingSurface() {
   switchScreen('game')
   try {
-    scene ??= createScene($('world'), () =>
+    scene ??= createScene($('world'), (clearance) =>
       hudBounds($('world').getBoundingClientRect(), [
         $('mapPanel').getBoundingClientRect(),
         $('game').querySelector('.gameTop').getBoundingClientRect(),
-      ], $('game').querySelector('.controls').getBoundingClientRect()),
+      ], $('game').querySelector('.controls').getBoundingClientRect(), clearance),
     )
     scene.applyQuality(renderGuard.tier())
   } catch (e) {

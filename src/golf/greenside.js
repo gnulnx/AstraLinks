@@ -78,8 +78,8 @@ function clear(height, eye, point) {
 
 // Convert screen rectangles to camera coordinates once per plan. Leave a
 // ball-width margin around the controls for motion between sampled frames.
-export function hudBounds(canvas, panels, controls) {
-  const minY = controls ? Math.min(0, 1 - (2 * (controls.top - canvas.top - 24)) / canvas.height) : -1
+export function hudBounds(canvas, panels, controls, clearance = 24) {
+  const minY = controls ? Math.min(0, 1 - (2 * (controls.top - canvas.top - clearance)) / canvas.height) : -1
   const obstacles = panels.map(({ left, right, top, bottom }) => ({
     left: (2 * (left - canvas.left - 14)) / canvas.width - 1,
     right: (2 * (right - canvas.left + 14)) / canvas.width - 1,

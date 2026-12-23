@@ -150,6 +150,21 @@ export function courseCamera(
   return fov
 }
 
+// At the tee the gaze is directly above the ball. Fit it above the measured
+// swing panel, sharing the correction between tilt and a wider mountain view.
+export function frameTee(eye, look, fov, ball, minY) {
+  const span = Math.hypot(eye.x - ball.x, eye.z - ball.z)
+  const pitch = Math.atan2(eye.y - look.y, span)
+  const toBall = Math.atan2(eye.y - ball.y, span)
+  const half = fov * Math.PI / 360
+  const missing = toBall + Math.atan(minY * Math.tan(half)) - pitch
+  if (missing <= 0) return fov
+  const wider = half + Math.min(0.1, missing * 0.7)
+  const tilt = toBall + Math.atan(minY * Math.tan(wider))
+  look.y = eye.y - span * Math.tan(tilt)
+  return wider * 360 / Math.PI
+}
+
 // Survey shots use independent camera and target tracks in yards above ground.
 export function headlandPass({ plan, height }) {
   const eyePath = new CatmullRomCurve3(plan.flight.map(([x, y, n]) => V(x, height(x, -n) + y, -n)))

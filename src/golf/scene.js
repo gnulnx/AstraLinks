@@ -2,7 +2,7 @@ import * as T from 'three'
 import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
-import { headlandPass,courseCamera,highlightCamera } from './camera.js'
+import { headlandPass,courseCamera,frameTee,highlightCamera } from './camera.js'
 import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
 import { surfaceImpacts } from './surface-impacts.js'
@@ -160,6 +160,7 @@ export function createScene(canvas, readHud) {
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
   let chipCamera, chipView, impacts, currentHole
+  let teeHud
   let featureHole = false
   let shadowDirty = true
   let lastShadowUpdateAt = -Infinity
@@ -645,6 +646,13 @@ export function createScene(canvas, readHud) {
     // Leave room for the swing bar on short landscape screens.
     if (!chipView && mode === 'aim' && width > heightPx)
       look.y -= .42 * (1 - smooth(heightPx, 360, 515))
+    if (mode === 'aim' && pass?.alpine && !chipView && !putt && ball.x === tee.x && ball.z === tee.z) {
+      // Reframe immediately on rotation without reading the DOM during each swing frame.
+      if (!teeHud || teeHud.width !== width || teeHud.heightPx !== heightPx) snap = true
+      if (snap || previousMode !== 'aim')
+        teeHud = { width, heightPx, minY: readHud?.(16)?.minY ?? -1 }
+      fov = frameTee(desired, look, fov, ballMesh.position, teeHud.minY)
+    }
     const sunset=mode==='sunset'
     const dissolve=sunset?smooth(flyover,0,1):0
     if(sunset) {
