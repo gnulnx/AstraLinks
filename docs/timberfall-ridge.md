@@ -25,7 +25,7 @@ The cable frames the notch from 1 and crosses under 13. The first long view of t
 
 [All 18](http://127.0.0.1:4188/?course=timberfull) · [Front 9](http://127.0.0.1:4188/?course=timberfall) · [Back 9](http://127.0.0.1:4188/?course=timberback)
 
-Select Quick play, or follow a hole name below and select Practice solo. Press **V** or tap **Fly over hole** at the tee. To restart the preview from the repository root with Node 24 and dependencies installed, run
+Select Quick play, or follow a hole name below and select Practice solo. Press **V** or tap **Fly over hole** at the tee. The review Mac has a saved copy of the workstation build in `~/.local/share/AstraLinks/timberfall-preview/`. Run its `run-local.sh` if port 4188 is idle. That copy uses its own database. For a fresh build from the repository root with Node 24 and dependencies installed, run
 
 ```sh
 npm run build
@@ -53,11 +53,22 @@ The surface effects use the recorded shot, slope and wind. Fresh marks sit on th
 
 **Live timing is unfinished at `075a0c8`.** The moving train uses the scenery clock. Live swings omit `trainMs`, so [the simulation](../src/golf/round.js) starts the train at zero for every shot. A ball can appear to hit empty space or pass through a visible coach. The flyover and physics tests exercise different paths.
 
-1. Capture the train phase on the contact frame in [main.js](../src/golf/main.js). Pass that phase plus elapsed shot time through [scene.js](../src/golf/scene.js) to [valley.js](../src/golf/valley.js) for flight and replay. Keep the flyover's separate camera timing.
+1. Capture the train phase on the contact frame in [main.js](../src/golf/main.js). Pass that phase plus the ball's simulated time through [scene.js](../src/golf/scene.js) to [valley.js](../src/golf/valley.js) for flight and replay. Use the same fraction as `sampleShot`. The [playback curve](../src/golf/swing.js) eases the launch, so raw wall time drifts from the ball. Keep the flyover's separate camera timing.
 2. Verify the visible impact and resulting lie in solo, ranked replay and a two-player session. Check that old shots without a phase still replay.
 3. Make the [test drive](../test/rail.test.js) easy to try in Practice. The same full driver with a centered strike at −11° and 18 mph wind heading −10° hits the leading car at a launch phase of 2,100 ms and the deck at 0 ms. These are absolute angles.
 
-On the Mac, the last unit run passed 130 tests. The 8,974-shot greenside sweep and three complete Practice passes preceded the train commits. The earlier browser run reached the putting lab, then the software-rendered touch check reported Stroke 4 instead of 3 on Stormbreak. An isolated retry passed. The last Mac build on disk predated the collision commit.
+### Reproducing the timing gap
+
+Open [The Trestle with fixed wind](http://127.0.0.1:4188/?practice=trestle&wind=18,6.108652381980153) and choose **Practice solo**. Move left 14 times from the initial aim of +13° to −1° on the HUD. Hit a full driver with a clean strike. Reload between shots. The times below measure from the first tee frame to club contact. Both captures show the ball at 241 yards.
+
+| Contact | Mac Chrome frame | Simulation using the observed timing | Live result at `075a0c8` |
+| --- | --- | --- | --- |
+| 3.200 s | [Red coach in the way](trestle-occupied.jpg) | Train · 227 yd · Rough | Bridge · 369 yd · Fairway |
+| 8.116 s | [Clear deck](trestle-clear.jpg) | Bridge · 369 yd · Fairway | Bridge · 369 yd · Fairway |
+
+### Recovery checks
+
+The old laptop build predated the collision commit. The workstation rebuilt the game from a clean export of `96852d2`, which adds only documentation to `075a0c8`. All 67 files served on the Mac matched the workstation output. Mac Chrome opened the three routes and four featured Practice links, completed the flyover and reached the 23-yard bunker setup. Both Node 22 and 24 passed all 130 tests. The workstation also passed the 8,974-shot sweep, all eight browser scripts, the standalone check and the Sites build. The earlier Mac touch failure remains intermittent.
 
 ## Original routing review
 
@@ -241,4 +252,4 @@ All seven settled swings recorded 38 moving samples, three inside the target int
 - Compare real swing timing and aim responsiveness on Android and Windows Chrome, including immediately after an aim change. Phone layouts here are Chrome emulations on one Mac. Longer thermal, memory and real-device testing is outstanding.
 - Play the round with human timing, especially the layup on 8 and the downhill plays on 13–16. The simulation deliberately uses centered strikes and aims relative to the flag. The pictures sample camera paths and cannot rule out every obstructed recovery view.
 - Each hole has a separate scene. The repeated landmarks, distant greens and valley around 13 are lightweight scenery. The tram ride and water connections are suggested by the flyovers. The solid detailed trees along the playing corridor are the collision trees. The deck and coaches at The Trestle can deflect shots. The distant forest, wildlife, waterfall and tram have no effect on shots or wind.
-- Local build only. No hosted build, production data changes or external publication.
+- The December 23 recovery checks used the laptop build and isolated local data. Staging and production are separate releases.
