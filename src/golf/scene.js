@@ -3,11 +3,12 @@ import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
 import { headlandPass,courseCamera,highlightCamera } from './camera.js'
-import { ballCenter, chipFocus, greensideCamera } from './greenside.js'
+import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
+import { surfaceImpacts } from './surface-impacts.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
-import { inside } from './course.js'
+import { inside, lie } from './course.js'
 import { gradient } from './roll.js'
 import { createTerrain, SEA_LEVEL } from './terrain.js'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
@@ -158,7 +159,7 @@ export function createScene(canvas, readHud) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
-  let chipCamera, chipView
+  let chipCamera, chipView, impacts, currentHole
   let featureHole = false
   let shadowDirty = true
   let lastShadowUpdateAt = -Infinity
@@ -235,6 +236,7 @@ export function createScene(canvas, readHud) {
     scene.remove(world)
   }
   function setHole(hole, puttingLab = false) {
+    currentHole = hole
     clearWorld(); world=new T.Group();scene.add(world);snap=true
     previousMode=undefined;addressView=0
     lastShadowKey=''
@@ -278,6 +280,7 @@ export function createScene(canvas, readHud) {
       scene.fog.density=.0013
       buildLinks(hole,terrain)
     }
+    impacts = surfaceImpacts(world, hole, height)
     ballMesh.visible=true
     ballMesh.material.emissive.set('#000000')
     ballShadow.scale.setScalar(1)
@@ -356,7 +359,7 @@ export function createScene(canvas, readHud) {
       points.push(x,height(x,z),z);uvs.push(i/nx,1-j/nz)
       if(i<nx && j<nz){const a=j*(nx+1)+i;idx.push(a,a+nx+1,a+1,a+1,a+nx+1,a+nx+2)}
     }
-    addMesh(world,geometry(points,idx,null,uvs),terrainMat)
+    addMesh(world,geometry(points,idx,null,uvs),terrainMat).userData.playingSurface = true
     const waterMat=new T.ShaderMaterial({
       uniforms:{t:{value:0},deep:{value:new T.Color('#377f8a')},pale:{value:new T.Color('#a6c3c0')}},
       vertexShader:'varying vec3 p;void main(){p=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}',
@@ -610,6 +613,10 @@ export function createScene(canvas, readHud) {
       chipFocus(look,chipView,ballMesh.position,elapsed)
       fov = chipView.fov
     }
+    else if ((mode === 'aim' || (flight && elapsed < 670)) && !putt && lie(currentHole, origin) === 'Bunker') {
+      fov = sandView(desired,look,height,ballMesh.position,origin,bearing,camera.aspect,
+        flight ? addressView : view,elapsed,fov)
+    }
     else if (lowView && putt) {
       // Sight down the ball-to-cup axis with a level horizon. Keep the eye
       // still when adjusting aim, so the ground is a stable reference.
@@ -670,6 +677,7 @@ export function createScene(canvas, readHud) {
       ballMesh.scale.setScalar(Math.max(1, unitsPerPixel * 6 / .082))
     }
     renderShot(camera, ballMesh, shot, fraction)
+    impacts(shot, fraction, elapsed, time, wind, replay, canvas.height)
     if(sunset) golfer.body.visible=ballMesh.visible=ballShadow.visible=false
     if(shot?.reaction?.sunk || (replay && shot?.highlight?.sunk)) {
       const drop=smooth(elapsed-(shot.reaction?.at ?? shot.duration),-45,90)

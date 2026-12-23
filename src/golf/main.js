@@ -180,15 +180,17 @@ function storeToken(value) {
     else sessionStorage.removeItem(sessionKey)
   } catch {}
 }
-function sound(putt) {
+function sound({ club, power }) {
   try {
+    const putt = club === 5
+    const sand = !putt && round && lie(hole(), player().ball) === 'Bunker'
     audioContext ??= new AudioContext()
     audioContext.resume().catch(() => {})
     const o = audioContext.createOscillator(),
       v = audioContext.createGain(),
       t = audioContext.currentTime
     o.type = 'triangle'
-    o.frequency.setValueAtTime(putt ? 330 : 970, t)
+    o.frequency.setValueAtTime(putt ? 330 : sand ? 210 : 970, t)
     o.frequency.exponentialRampToValueAtTime(90, t + 0.08)
     v.gain.setValueAtTime(0.13, t)
     v.gain.exponentialRampToValueAtTime(0.001, t + 0.1)
@@ -196,6 +198,24 @@ function sound(putt) {
     v.connect(audioContext.destination)
     o.start(t)
     o.stop(t + 0.1)
+    if (sand) {
+      // A low thump followed by the short hiss of sand off the clubface.
+      const duration = .19 + .17 * power
+      const noise = audioContext.createBuffer(1, audioContext.sampleRate * duration, audioContext.sampleRate)
+      const samples = noise.getChannelData(0)
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+      const spray = audioContext.createBufferSource()
+      spray.buffer = noise
+      const filter = audioContext.createBiquadFilter()
+      filter.type = 'bandpass'
+      filter.frequency.setValueAtTime(3600, t)
+      filter.frequency.exponentialRampToValueAtTime(740, t + duration)
+      const level = audioContext.createGain()
+      level.gain.setValueAtTime(.24 + power * .21, t)
+      level.gain.exponentialRampToValueAtTime(.001, t + duration)
+      spray.connect(filter).connect(level).connect(audioContext.destination)
+      spray.start(t)
+    }
   } catch {}
 }
 function ringBell() {
@@ -228,18 +248,25 @@ function switchScreen(s) {
   for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game']) $(id).hidden = id !== s
 }
 let challengeTarget = null
+let sandSave = false
 const menu = clubhouse(
   builderEnabled ? library : () => [],
   (selection) => {
     course = selection
     showRegion(course.holes[0])
     challengeTarget = null
+    sandSave = false
     sharedWinds = null
   },
   (id) => openBoard(id, true),
 )
 menu.load(params.get('course'), params.get('practice'))
 sharedWinds = sharedWind(params, course.holes.length)
+if (course.practice && course.holes[0].layout === 'meadow' && params.get('drill') === 'sand' && !sharedWinds) {
+  sandSave = true
+  $('soloLabel').textContent = 'Play sand save'
+  $('details').textContent = 'Watch the tee shot, then play out of the bunker.'
+}
 if (sharedWinds) {
   const target = Number(params.get('beat'))
   if (Number.isInteger(target) && target >= 1 && target <= 12 * course.holes.length) {
@@ -954,13 +981,13 @@ function strike(input, now, commitment = null) {
       updateControls()
       return
     }
-    sound(club === 5)
+    sound(input)
     lock = true
     send(input)
     refresh(false)
     return
   }
-  sound(club === 5)
+  sound(input)
   if (mode === 'daily') {
     if (ranked?.id === 'daily' && round) submitDaily(ranked, round.turn, input)
     return
@@ -1108,6 +1135,7 @@ function startSolo(game, previous) {
   launchGeneration++
   if (!playingSurface()) return
   ranked = game
+  let openingShot
   lastRankedSaveOk = true
   round = previous || newRound(course)
   if (ranked) round.wind = ranked.winds[round.hole]
@@ -1115,9 +1143,19 @@ function startSolo(game, previous) {
     round.target = challengeTarget
     round.winds = sharedWinds || [round.wind]
     round.wind = round.winds[0]
+    if (sandSave && course.practice && hole().layout === 'meadow') {
+      // Use a real opening stroke, including its wind and score. This
+      // one-hole practice link never changes a ranked start or a save.
+      round.wind = round.winds[0] = { heading: Math.PI / 2, mph: 8 }
+      const aim = bearing(hole().tee, hole().pin) - 7 * Math.PI / 180
+      const shot = takeShot(course, round, { aim, club: 2, power: 0.85 })
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        openingShot = flight = { shot, start: 0 }
+    }
   }
   loadedHole = -1
   sync()
+  if (openingShot) openingShot.start = performance.now() - openingShot.shot.duration + 2150
   if (ranked?.storageWarning) $('lastShot').textContent = ranked.storageWarning
 }
 $('left').onclick = () => aimChange(-1)

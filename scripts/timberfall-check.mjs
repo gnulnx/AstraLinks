@@ -129,6 +129,19 @@ try {
       load.sort((a, b) => a - b)[9],
     )
   }
+  for (const reducedMotion of ['no-preference', 'reduce']) {
+    await page.emulateMedia({ reducedMotion })
+    await page.goto(base + '/?practice=meadow&drill=sand')
+    assert.equal(await page.textContent('#soloLabel'), 'Play sand save')
+    await page.click('#solo')
+    await page.waitForFunction(() => document.querySelector('#shotStats').textContent.endsWith('Bunker'))
+    assert.equal(await page.textContent('#shotStats'), 'Stroke 2 · 23 yd · Bunker')
+    assert.equal(await page.textContent('#clubName'), 'Wedge')
+    assert.ok(await page.isEnabled('#swing'))
+  }
+  await page.goto(base + '/?practice=meadow')
+  await page.click('#solo')
+  assert.match(await page.textContent('#shotStats'), /^Stroke 1 .*Tee/)
   assert.deepEqual(errors, [])
 } finally {
   await browser?.close()

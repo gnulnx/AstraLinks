@@ -8,6 +8,30 @@ import { CHIP_CARRY } from './swing.js'
 const { clamp, smoothstep } = MathUtils
 const nearGreen = (from, pin) => distance(from, pin) <= 30
 
+// The bunker rim can sit between the lens and the ball even when both
+// endpoints are clear. Lift the eye just enough to see over every sample.
+export function sandView(eye, look, height, ball, origin, aim, aspect, view, elapsed, fov) {
+  const portrait = 1 - smoothstep(aspect, .52, 1.35)
+  const angle = aim - view * (.48 - .27 * portrait)
+  const back = 7.2 + portrait * 1.2
+  const dx = -Math.sin(angle) * back, dz = Math.cos(angle) * back
+  const ground = height(origin.x, origin.z)
+  let lift = 2.85
+  for (let i = 1; i <= 24; i++) {
+    const u = i / 24
+    const rim = height(origin.x + dx * u, origin.z + dz * u)
+    lift = Math.max(lift, (rim - ground + .30 * u) / u)
+  }
+  // Stay through the explosion, then hand back to the usual chase.
+  const rise = Math.max(0, ball.y - ground)
+  const follow = Math.max(smoothstep(elapsed, 260, 670), smoothstep(rise, 4.5, 8))
+  const weight = 1 - follow
+  const focus = clamp(.17 * rise, 0, 1.2)
+  eye.lerp(V(origin.x + dx, ground + lift, origin.z + dz), weight)
+  look.lerp(V(origin.x, ground + 1.17 + focus, origin.z), weight)
+  return MathUtils.lerp(fov, 48 + 8 * portrait + Math.min(12, rise * 2.8), weight)
+}
+
 // Short first contact alone would also select a full swing into a bunker lip.
 // Check every recorded roll point so a long run back toward us cannot fool the fit.
 export function isGreensideChip(hole, shot) {
