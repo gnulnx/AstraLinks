@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
+import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
 import { rankedCourses } from '../src/golf/course.js'
 import {
   replayRankedProgress,
@@ -125,34 +126,6 @@ test('progress helpers handle mid-hole resume, back-nine formatting, ticket/play
   corruptStorage.setItem('astralinks.ranked.v1', '{bad json')
   assert.equal(savedRanked(null, { storage: corruptStorage }), null)
 })
-
-function makeD1Shim(conn) {
-  return {
-    prepare(sql) {
-      return {
-        bind(...args) {
-          const q = conn.prepare(sql)
-          return {
-            first: () => q.get(...args),
-            run: () => q.run(...args),
-            all: () => ({ results: q.all(...args) }),
-          }
-        },
-      }
-    },
-    batch(list) {
-      conn.exec('BEGIN')
-      try {
-        const results = list.map((q) => q.all())
-        conn.exec('COMMIT')
-        return results
-      } catch (error) {
-        conn.exec('ROLLBACK')
-        throw error
-      }
-    },
-  }
-}
 
 async function runBackendContract(label, createClient) {
   test(label + ': enforces checkpoints, replacement protection, finish consistency, and concurrency', async (t) => {

@@ -118,6 +118,7 @@ function defaultMeta() {
     quality: 'high',
     pixelRatio: null,
     drawingBuffer: null,
+    ballNdc: null,
     shadowsEnabled: null,
     renderGuardArmed: false,
     renderGuardActive: false,
@@ -205,6 +206,10 @@ export function createDiagnostics({
         Math.round(patch.drawingBuffer[0]),
         Math.round(patch.drawingBuffer[1]),
       ]
+    }
+    if (patch.ballNdc !== undefined) {
+      const point = patch.ballNdc
+      meta.ballNdc = Array.isArray(point) && point.length === 3 && point.every(Number.isFinite) ? [...point] : null
     }
     if (typeof patch.shadowsEnabled === 'boolean') meta.shadowsEnabled = patch.shadowsEnabled
     if (typeof patch.renderGuardArmed === 'boolean') meta.renderGuardArmed = patch.renderGuardArmed
@@ -331,6 +336,7 @@ export function createDiagnostics({
       quality: m.quality,
       pixelRatio: m.pixelRatio,
       drawingBuffer: m.drawingBuffer,
+      ballNdc: m.ballNdc,
       shadowsEnabled: m.shadowsEnabled,
       renderGuardArmed: m.renderGuardArmed,
       renderGuardActive: m.renderGuardActive,

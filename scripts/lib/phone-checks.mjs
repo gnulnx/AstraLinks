@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict'
+import { mkdir } from 'node:fs/promises'
+
+// Check the usable hit area, including overlays, after fonts and layout settle.
+async function checkControls(page, selectors) {
+  const issues = await page.evaluate(async (selectors) => {
+    await document.fonts.ready
+    await new Promise(requestAnimationFrame)
+    const errors = []
+    if (document.documentElement.scrollWidth > innerWidth + 1) errors.push('horizontal page overflow')
+    for (const selector of selectors.split(' ')) {
+      const controls = document.querySelectorAll(selector)
+      if (!controls.length) errors.push('missing ' + selector)
+      for (const el of controls) {
+        const { x, y, width, height, right, bottom } = el.getBoundingClientRect()
+        const name = el.id || el.value || selector
+        if (!width || !height || x < -1 || y < -1 || right > innerWidth + 1 || bottom > innerHeight + 1)
+          errors.push(name + ' is outside the viewport')
+        if (!el.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
+          errors.push(name + ' is covered')
+        if (el.scrollWidth > el.clientWidth + 1) errors.push(name + ' clips its label')
+        if (el.id === 'swing' && (width < 100 || height < (innerWidth > innerHeight ? 38 : 44)))
+          errors.push('swing tap target is too small')
+      }
+    }
+    return errors
+  }, selectors)
+  assert.deepEqual(issues, [])
+}
+
+// Inspect the actual WebGL projection in CSS pixels, including the header offset.
+// The world canvas can fill the screen even when the swing panel hides the ball.
+async function checkAddress(page, mountain = false) {
+  await page.waitForSelector('#game:not([hidden]) #swing:enabled')
+  if (mountain) {
+    // The course renders a gradient until the textures arrive.
+    await page.waitForFunction(() => ['split-summit', 'conifers', 'limestone'].every((name) =>
+      performance.getEntriesByName(location.origin + '/golf/' + name + '.webp').length > 0))
+  }
+  await page.waitForLoadState('networkidle')
+  await page.evaluate(() => window.__astralinksPerf.enable())
+  await page.waitForFunction(() => {
+    const { drawingBuffer, drawCalls, triangles, ballNdc } = window.__astralinksPerf.snapshot()
+    const canvas = document.querySelector('#world')
+    return ballNdc && drawCalls && triangles && drawingBuffer[0] === canvas.width &&
+      Math.abs(canvas.width / canvas.height - canvas.clientWidth / canvas.clientHeight) < 0.01
+  })
+  const { gap, visible } = await page.evaluate(() => {
+    const { ballNdc: [x, y, z] } = window.__astralinksPerf.snapshot()
+    window.__astralinksPerf.disable()
+    const canvas = document.querySelector('#world')
+    const { left, top, width, height } = canvas.getBoundingClientRect()
+    const cx = left + width * (1 + x) / 2
+    const cy = top + height * (1 - y) / 2
+    return {
+      gap: document.querySelector('.controls').getBoundingClientRect().top - cy,
+      visible: Math.abs(z) < 1 && document.elementFromPoint(cx, cy) === canvas,
+    }
+  })
+  console.log('Ball clearance', gap.toFixed(1), 'CSS px')
+  assert.ok(visible && gap >= 14, 'ball is covered or too close to the swing panel')
+  await checkControls(page, '#exitGame #club #left #right #stop #spin #flyover #swing')
+}
+
+async function sandSave(page, url, capture) {
+  // Control the meter clock so a slow software GPU cannot choose the strike time.
+  await page.clock.install()
+  await page.goto(url + '/?practice=meadow&drill=sand')
+  await page.tap('#solo')
+  await page.waitForFunction(() => document.querySelector('#shotStats').textContent === 'Stroke 2 · 23 yd · Bunker')
+  await checkAddress(page)
+  assert.equal(await page.textContent('#clubName'), 'Wedge')
+  await page.tap('#right')
+  assert.notEqual(await page.textContent('#angle'), '0°')
+  await page.tap('#left')
+  assert.equal(await page.textContent('#angle'), '0°')
+  await page.tap('#spin')
+  assert.equal(await page.getAttribute('#spin', 'aria-pressed'), 'true')
+  await page.tap('#spin')
+  await capture('bunker')
+  const { x, y, width, height } = await page.locator('#swing').boundingBox()
+  const press = () => page.touchscreen.tap(x + width / 2, y + height / 2)
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000))
+  await press()
+  assert.equal(await page.getAttribute('#swingMeter', 'data-phase'), 'power')
+  await page.clock.fastForward(570)
+  await press()
+  assert.equal(await page.getAttribute('#swingMeter', 'data-phase'), 'strike')
+  await page.clock.fastForward(530)
+  await press()
+  await page.clock.fastForward(100)
+  assert.equal(await page.textContent('#shotStats'), 'Following shot')
+  await page.clock.fastForward(130)
+  await page.clock.runFor(80)
+  await capture('sand-impact')
+  await page.clock.resume()
+  await page.waitForFunction(() => document.querySelector('#shotStats').textContent.startsWith('Stroke 3'))
+  assert.ok(await page.isEnabled('#swing'))
+}
+
+export async function checkPhone(page, url, sizes, directory) {
+  await mkdir(directory, { recursive: true })
+  page.setDefaultTimeout(45000)
+  const errors = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('response', (res) => {
+    if (res.status() >= 400) errors.push(res.status() + ' ' + new URL(res.url()).pathname)
+  })
+  const capture = (step) => {
+    const { width, height } = page.viewportSize()
+    return page.screenshot({ path: directory + '/' + width + 'x' + height + '-' + step + '.png', scale: 'css' })
+  }
+  try {
+    for (const [width, height] of sizes) {
+      console.log(width + 'x' + height, 'clubhouse, routes, First Car')
+      await page.setViewportSize({ width, height })
+      await page.goto(url + '/?course=timberfull')
+      await page.waitForSelector('#courses')
+      assert.equal(await page.locator('#lan, #editor, #builder, #holePreview').count(), 0)
+      await checkControls(page, '#solo #playRanked #courses #practice #rankings #topShots')
+      await capture('clubhouse')
+      if (width < height) {
+        await page.tap('#rankings')
+        await page.waitForSelector('#rankEntry')
+        await page.tap('#boardCourses>button[value=timberfull]')
+        await page.waitForSelector('#rankEntry')
+        assert.equal(await page.locator('#boardHole option').count(), 19)
+        await checkControls(page, '#boardClose #boardCourses>button #boardHole #rankStart')
+        await capture('board')
+        await page.tap('#boardClose')
+      }
+      await page.tap('#courses')
+      await page.waitForSelector('#carousel')
+      await checkControls(page, '#previous #next #closeChoices #courseRoutes>button')
+      assert.deepEqual(await page.locator('#courseRoutes button').evaluateAll((els) => els.map((e) => e.value)),
+        ['timberfall', 'timberback', 'timberfull'])
+      await capture('routes')
+      await page.tap('#courseRoutes button[value=timberfull]')
+      await checkAddress(page, true)
+      assert.equal(await page.textContent('#holeLabel'), 'First Car')
+      assert.match(await page.textContent('#holeStats'), /^HOLE 01 \/ 18/)
+      await capture('first-car')
+    }
+    const [width, height] = sizes[0]
+    await page.setViewportSize({ width, height })
+    await checkAddress(page, true)
+    console.log('Rotated back to portrait, checking Tideline and Bell Meadow')
+    await page.goto(url + '/?practice=stormbreak')
+    await page.tap('#solo')
+    await checkAddress(page)
+    assert.equal(await page.textContent('#holeLabel'), 'Stormbreak Cove')
+    await capture('stormbreak')
+    await page.goto(url + '/?putting=1')
+    await page.waitForSelector('#labPanel')
+    await checkControls(page, '#left #right #swing')
+    await page.tap('#right')
+    assert.equal(await page.textContent('#angle'), '0.5°')
+    await capture('putting')
+    await sandSave(page, url, capture)
+    assert.deepEqual(errors, [])
+    console.log('Phone checks passed. Screenshots in ' + directory)
+  } catch (error) {
+    await capture('failure').catch(() => {})
+    if (errors.length) console.error(errors)
+    throw error
+  }
+}

@@ -6,3 +6,4 @@ dist/
 /data/
 dist-static/
 dist-site/
+/test-results/

@@ -765,6 +765,7 @@ export function createScene(canvas, readHud) {
       drawCalls: renderer.info.render.calls,
       pixelRatio: renderer.getPixelRatio(),
       drawingBuffer: [canvas.width, canvas.height],
+      ballNdc: ballMesh.visible ? ballMesh.position.clone().project(camera).toArray() : null,
       shadowsEnabled: renderer.shadowMap.enabled,
     }
   }
