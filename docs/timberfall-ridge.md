@@ -36,15 +36,28 @@ This keeps the server on this Mac and its database separate. The route IDs are `
 
 ## December 23 handoff
 
-Work is on the local `timberfall-ridge` branch, starting at `790f67d`. Use `git log --oneline 790f67d..HEAD` to list the checkpoints. No push or hosted release.
+The laptop and workstation share the `timberfall-ridge` branch. The recovered game code ends at `075a0c8`. At recovery, GitHub had the original 18-hole course at `790f67d` and the laptop had six additional commits. Use `git log --oneline 790f67d..HEAD` to list them. This is a local review build.
+
+The goal is to make the Rockies scenery more distinctive, bring sand and turf feedback to every course, and let a ball on No. 4 bounce off the train the player sees.
 
 - `c08f98a` rebuilds the alpine scenery and ground materials. Try **V** at Bridal Veil and Stillwater. The [texture credits](../public/golf/CREDITS.txt) include the source prompts.
 - `2565342` updates all 18 Practice previews. Run `node scripts/timberfall-art.mjs` for all of them or append layout names to update individual holes.
 - `4550f3d` adds the shared impact system, bunker camera, sand sound and practice link. A real 5 iron leaves a 23-yard bunker shot in an 8 mph crosswind. Try a wedge at about 30% power, six degrees left of the pin. Play again repeats the setup. Normal Practice starts on the tee.
+- `896761d` records the first local review and play links.
+- `db5ef9a` sends the five-car train to both ends of the bridge, with a cab at each end. Press **V** at [The Trestle](http://127.0.0.1:4188/?practice=trestle) to follow the crossing.
+- `075a0c8` adds moving coach and bridge collisions to the scored flight path. The simulation can record the train's position in its cycle at launch and reproduce the result during ranked verification.
 
 The surface effects use the recorded shot, slope and wind. Fresh marks sit on the rendered triangles, last for the current hole and are capped at 16. They don't change the lie, score or roll. Putts don't cut turf. Reduced motion skips the opening shot in the sand drill.
 
-At this checkpoint all 126 unit tests, the 8,974-shot greenside sweep and three complete Practice passes passed on this Mac. The browser run passed through the putting lab, then the existing software-rendered touch check reported Stroke 4 instead of 3 on Stormbreak. See remaining review below. The next task is the full train crossing and ball deflections on No. 4.
+### Where work stopped
+
+**Live timing is unfinished at `075a0c8`.** The moving train uses the scenery clock. Live swings omit `trainMs`, so [the simulation](../src/golf/round.js) starts the train at zero for every shot. A ball can appear to hit empty space or pass through a visible coach. The flyover and physics tests exercise different paths.
+
+1. Capture the train phase on the contact frame in [main.js](../src/golf/main.js). Pass that phase plus elapsed shot time through [scene.js](../src/golf/scene.js) to [valley.js](../src/golf/valley.js) for flight and replay. Keep the flyover's separate camera timing.
+2. Verify the visible impact and resulting lie in solo, ranked replay and a two-player session. Check that old shots without a phase still replay.
+3. Make the [test drive](../test/rail.test.js) easy to try in Practice. The same full driver with a centered strike at −11° and 18 mph wind heading −10° hits the leading car at a launch phase of 2,100 ms and the deck at 0 ms. These are absolute angles.
+
+On the Mac, the last unit run passed 130 tests. The 8,974-shot greenside sweep and three complete Practice passes preceded the train commits. The earlier browser run reached the putting lab, then the software-rendered touch check reported Stroke 4 instead of 3 on Stormbreak. An isolated retry passed. The last Mac build on disk predated the collision commit.
 
 ## Original routing review
 
@@ -179,7 +192,7 @@ Run from the repository root. The browser scripts use Playwright Chromium or the
 
 | Check | Local coverage |
 | --- | --- |
-| `npm test` | 122 passing tests including 54 hole finishes, deterministic replay of each route, practice links, wind challenges, saves, map and penalty checks, camera projection and local HTTP ranking submission |
+| `npm test` | 54 hole finishes, deterministic replay of each route, practice links, wind challenges, saves, map and penalty checks, camera projection, local HTTP ranking submission, surface effects and train collisions |
 | `npm run test:browser` | All three launches, Plunge challenge, course list and scorecards, separate ranked starts, existing Daily Hole, save recovery, friend, highlights, putting and render-stall checks |
 | `npm run test:static` | Standalone launch, keyboard and touch controls, same-wind Practice links without API calls |
 | Local friend session | Two Chrome clients on Timberfall 18 with an invite, timed shot, reconnect, restart and leave |
@@ -224,8 +237,8 @@ All seven settled swings recorded 38 moving samples, three inside the target int
 
 ## Remaining review
 
-- The latest Node, browser and standalone runs all passed. Two earlier runs of the existing software-rendered touch test reported Stroke 4 when expecting Stroke 3, once at Stormbreak Cove and once at Home Sound. Replaying near-full tee putts in the simulation reproduced those positions and counts through a water penalty. The failing runs did not capture power or the last-shot message, so the cause remains unconfirmed. Kept the original assertions and input timing. The build also reports Vite’s large bundle warning.
+- The software-rendered touch test has intermittently reported Stroke 4 when expecting Stroke 3 at Stormbreak Cove and Home Sound. Replaying near-full tee putts in the simulation reproduced those positions and counts through a water penalty. The failing runs did not capture power or the last-shot message, so the cause remains unconfirmed. Kept the original assertions and input timing. The build also reports Vite’s large bundle warning.
 - Compare real swing timing and aim responsiveness on Android and Windows Chrome, including immediately after an aim change. Phone layouts here are Chrome emulations on one Mac. Longer thermal, memory and real-device testing is outstanding.
 - Play the round with human timing, especially the layup on 8 and the downhill plays on 13–16. The simulation deliberately uses centered strikes and aims relative to the flag. The pictures sample camera paths and cannot rule out every obstructed recovery view.
-- Each hole has a separate scene. The repeated landmarks, distant greens and valley around 13 are lightweight scenery. The tram ride and water connections are suggested by the flyovers. The solid detailed trees along the playing corridor are the collision trees. The distant forest, wildlife, waterfall, bridge, train and tram have no effect on shots or wind.
+- Each hole has a separate scene. The repeated landmarks, distant greens and valley around 13 are lightweight scenery. The tram ride and water connections are suggested by the flyovers. The solid detailed trees along the playing corridor are the collision trees. The deck and coaches at The Trestle can deflect shots. The distant forest, wildlife, waterfall and tram have no effect on shots or wind.
 - Local build only. No hosted build, production data changes or external publication.
