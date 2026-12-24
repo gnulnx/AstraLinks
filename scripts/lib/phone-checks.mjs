@@ -5,7 +5,7 @@ import { newRound, takeShot } from '../../src/golf/round.js'
 import { trainClock, trainPeriod } from '../../src/golf/rail.js'
 
 // Check the usable hit area, including overlays, after fonts and layout settle.
-async function checkControls(page, selectors) {
+export async function checkControls(page, selectors) {
   const issues = await page.evaluate(async (selectors) => {
     await document.fonts.ready
     await new Promise(requestAnimationFrame)

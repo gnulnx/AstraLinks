@@ -858,16 +858,37 @@ body:has(#lobby:not([hidden])) .cab {
 body:not(:has(#lobby:not([hidden]))) #daily,
 body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: none; }
 #daily:hover, #daily:focus-visible { background: #14514c; border-color: #fff5ca; }
-#resume,
-#resumeRanked {
-  width: 100%;
+.saved-round {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
   margin-top: 10px;
+}
+.saved-round span { white-space: nowrap; }
+.saved-round span::before { content: '· '; }
+.saved-round button {
+  min-height: 44px;
+  padding: 7px 10px;
+  text-transform: uppercase;
+  font: italic 800 18px/1.1 var(--title);
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.saved-round button:last-child {
+  background: transparent;
+  border: 1px solid #93b2a5;
+  color: var(--milk);
+  font: 700 16px var(--title);
+  letter-spacing: .04em;
+}
+.saved-round button:last-child:hover {
+  border-color: var(--milk);
+  background: #22504c;
+}
+#resume {
   background: var(--honey);
   color: var(--night);
   border: 0;
-  padding: 9px;
-  font: italic 800 18px var(--title);
-  text-transform: uppercase;
 }
 #resumeRanked {
   background: #14514c;
@@ -876,6 +897,40 @@ body:has(#lobby:not([hidden])) header:has(#daily:not([hidden])) .cab { display: 
 }
 #resume:hover { background: var(--milk); }
 #resumeRanked:hover { background: var(--honey); color: var(--night); }
+@media (min-width: 761px) and (min-aspect-ratio: 4/5) and (min-height: 591px) {
+  #selection:has(.saved-round:not([hidden])) { width: min(43vw, 590px); }
+}
+@media (max-width: 1060px), (max-aspect-ratio: 4/5) {
+  .saved-round { gap: 6px; margin-top: 7px; }
+  .saved-round button { padding: 4px 7px; font-size: 16px; }
+  .saved-round button:first-child {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  .saved-round button:last-child { font-size: 14px; }
+  .saved-round span { font: 700 14px/1.15 var(--title); }
+  .saved-round span::before { content: none; }
+}
+@media (max-width: 359px) {
+  .saved-round button:first-child { font-size: 15px; line-height: 1; padding-block: 2px; }
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  #lobby:has(.saved-round:not([hidden])) .title-side { gap: 5svh; }
+}
+@media (max-width: 760px) and (max-height: 800px) and (orientation: portrait) {
+  #lobby:has(#soloSave:not([hidden]) + #rankedSave:not([hidden])) {
+    padding-block: 60px 8px;
+    gap: 10px;
+    & .title-side { gap: 4svh; }
+    & .logotype { font-size: min(12vw, 6svh); }
+    & .arcade-list button { height: max(32px, 5.65svh); }
+  }
+}
+@media (max-height: 590px) and (min-width: 530px) and (orientation: landscape) {
+  #selection:has(.saved-round:not([hidden])) { width: 43vw; }
+}
 @media (max-width: 760px), (max-aspect-ratio: 4/5) {
   #daily { padding: 7px 11px; font-size: 17px; gap: 6px; }
   #daily strong { display: none; }

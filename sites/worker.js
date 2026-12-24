@@ -293,6 +293,24 @@ export async function rankings(request, db, route) {
     return reply({ ...publicGame(JSON.parse(replaced.game)), name: player.name })
   }
   const current = await get()
+  if (action === 'discard') {
+    if (daily) return fail('Daily attempts cannot be discarded.', 404)
+    const { ticket } = body
+    if (typeof ticket !== 'string' || !ticket) return fail('Missing round ticket.')
+    const active = current && JSON.parse(current.game)
+    if (!active || active.ticket !== ticket || active.done || active.result)
+      return fail('That round is no longer active.', 409, { code: 'expired', name: player.name })
+    // The hosted row also holds the player's best score. Expire only the game
+    // and change its revision so a pending checkpoint cannot restore it.
+    const discarded = await sql(
+      `UPDATE rounds SET revision=?,updated=0,game='{}'
+      WHERE board=? AND player=? AND revision=? AND json_extract(game,'$.ticket')=?
+      AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?) RETURNING player`,
+      secret(), board, player.id, current.revision, ticket, key,
+    ).first()
+    if (!discarded) return fail('This round changed. Reopen the board.', 409, { code: 'conflict' })
+    return reply({ id, ticket, name: player.name, discarded: true })
+  }
   if (!current) return expired()
   const game = JSON.parse(current.game)
   if (game.ticket !== body.ticket) return expired()

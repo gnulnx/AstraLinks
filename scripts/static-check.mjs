@@ -52,6 +52,18 @@ try {
   assert.equal(await page.textContent('#holeLabel'), 'The Plunge')
   assert.match(await page.textContent('#holeStats'), /13.*PRACTICE/)
   assert.match(await page.textContent('#wind'), /8 mph/)
+  await page.goto('http://127.0.0.1:' + server.address().port)
+  await page.tap('#solo')
+  await page.tap('#exitGame')
+  await page.locator('#modalActions button').last().tap()
+  await page.tap('#discardSolo')
+  await page.keyboard.press('Escape')
+  assert.ok(await page.locator('#resume').isVisible())
+  await page.tap('#discardSolo')
+  await page.getByRole('button', { name: 'Discard round', exact: true }).tap()
+  await page.reload()
+  assert.ok(await page.locator('#resume').isHidden())
+  assert.equal(await page.evaluate(() => localStorage.getItem('astralinks.solo.v1')), null)
   assert.deepEqual(errors, [])
   console.log(
     'PASS standalone build, keyboard menu, direct practice and same-wind challenge with no server requests',

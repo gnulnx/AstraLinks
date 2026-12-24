@@ -8,7 +8,12 @@ import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
 import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
 import { rankedCourses } from '../src/golf/course.js'
+import { newRound } from '../src/golf/round.js'
 import {
+  saveSolo,
+  savedSolo,
+  discardSolo,
+  hideRanked,
   replayRankedProgress,
   reconcileRankedResume,
   savedRanked,
@@ -19,6 +24,7 @@ import {
 } from '../src/golf/progress.js'
 import {
   ApiError,
+  discardRanked,
   syncRankedCheckpoints,
   submitRankedFinish,
   executeRankedResume,
@@ -45,6 +51,75 @@ function memoryStorage() {
 
 const bump = { aim: 0, club: 5, power: 0.001, timing: 0, spin: 'none' }
 const altBump = { aim: 0.15, club: 5, power: 0.002, timing: 0, spin: 'none' }
+
+test('Quick Play discard removes only the save shown at confirmation', () => {
+  const storage = memoryStorage()
+  const course = rankedCourses.get('tideline')
+  const round = newRound(course)
+  round.winds = [round.wind]
+  assert.ok(saveSolo(course, round, storage))
+  const original = savedSolo(storage)
+  assert.ok(saveSolo(course, { ...round, turn: 1 }, storage))
+  assert.equal(discardSolo(original, storage), false)
+  assert.equal(saveSolo(course, round, storage), false, 'a stale tab cannot overwrite a replacement')
+  const latest = savedSolo(storage)
+  assert.equal(latest.round.turn, 1)
+  assert.equal(discardSolo(latest, { ...storage, removeItem() { throw new Error('Blocked') } }), false)
+  assert.ok(discardSolo(latest, storage))
+  assert.equal(saveSolo(course, latest.round, storage), false, 'an open tab cannot undo a discard')
+  assert.equal(savedSolo(storage), undefined)
+  assert.ok(saveSolo(course, { ...round }, storage), 'a fresh round can still save')
+})
+
+test('Ranked discard binds to the displayed ticket and player and tolerates a lost response', async () => {
+  resetTokenMemory()
+  const storage = memoryStorage()
+  writePlayerToken('token-A', storage)
+  const winds = Array(9).fill({ heading: 0, mph: 4 })
+  const game = { id: 'stock', player: 'Alex', ticket: 'one', winds, shots: [bump] }
+  const ack = { id: 'stock', ticket: 'one', name: 'Alex', discarded: true }
+  const slot = (player = 'Alex') => savedRanked('stock', { storage, player })
+  const discard = (request) => discardRanked(game, { storage, request })
+  assert.ok(saveRanked(game, { storage }))
+  assert.ok(saveRanked({ ...game, player: 'Sam', ticket: 'other' }, { storage }))
+  for (const result of [{}, { ...ack, name: 'Sam' }, { ...ack, ticket: 'other' }, { ...ack, id: 'back' }]) {
+    await assert.rejects(discard(async () => result))
+    assert.equal(slot().ticket, 'one')
+  }
+  await assert.rejects(discard(async () => {
+    writePlayerToken('token-B', storage)
+    return ack
+  }))
+  assert.equal(slot().ticket, 'one')
+  writePlayerToken('token-A', storage)
+  await assert.rejects(discard(async () => { throw new ApiError('Offline', { kind: 'network' }) }))
+  assert.equal(slot().ticket, 'one')
+  assert.ok(hideRanked(game, storage))
+  assert.ok(saveRanked({ ...game, shots: [bump, bump] }, { storage, requireExisting: true }))
+  assert.equal(savedRanked(null, { storage }).ticket, 'other')
+  assert.equal(slot().shots.length, 2, 'hiding a prompt leaves the leaderboard resume intact')
+  const expired = (name) => new ApiError('Expired', { status: 409, code: 'expired', data: { name } })
+  await assert.rejects(discard(async () => { throw expired('Sam') }))
+  assert.equal(slot().ticket, 'one')
+  const pending = Promise.withResolvers()
+  const resume = executeRankedResume('stock', { storage, expectedPlayer: 'Alex', request: () => pending.promise })
+  await discard(async () => { throw expired('Alex') })
+  pending.resolve({ id: 'stock', ticket: 'one', name: 'Alex', winds })
+  assert.equal(await resume, null, 'a delayed Resume cannot launch the discarded round')
+  assert.equal(slot(), null)
+  assert.equal(slot('Sam').ticket, 'other')
+  assert.ok(saveRanked(game, { storage }))
+  await discard(async (path, payload) => {
+    assert.equal(path, 'stock/discard')
+    assert.deepEqual(payload, { ticket: 'one' })
+    clearRanked('stock', { ticket: 'one', storage })
+    saveRanked({ ...game, ticket: 'two' }, { storage })
+    return ack
+  })
+  assert.equal(slot().ticket, 'two')
+  assert.equal(slot('Sam').ticket, 'other')
+  resetTokenMemory()
+})
 
 test('progress helpers handle mid-hole resume, back-nine formatting, ticket/player binding, and blocked storage', () => {
   const course = rankedCourses.get('stock')
@@ -128,6 +203,47 @@ test('progress helpers handle mid-hole resume, back-nine formatting, ticket/play
 })
 
 async function runBackendContract(label, createClient) {
+  test(label + ': discard retires one active ranked ticket and preserves scores and Daily', async (t) => {
+    const api = await createClient(t)
+    const { token, name } = await api('players', { name: 'DiscardUser' }, '', 201)
+    const other = await api('players', { name: 'OtherPlayer' }, '', 201)
+    const { date } = await api('daily', undefined, token)
+    const daily = await api('daily/start', { date }, token)
+    await api('daily/discard', { ticket: daily.ticket }, token, 404)
+    assert.equal((await api('daily/start', { date }, token)).ticket, daily.ticket)
+    const first = await api('stock/start', {}, token)
+    const finish = { ticket: first.ticket, shots: Array(108).fill(bump), score: 108 }
+    await api('stock/finish', finish, token)
+    await api('stock/discard', { ticket: first.ticket }, token, 409)
+    assert.equal((await api('stock/finish', finish, token)).score, 108)
+
+    const { ticket } = await api('stock/start', {}, token)
+    const another = await api('back/start', {}, token)
+    const hole = { ticket, index: 0, shots: Array(12).fill(bump) }
+    await api('stock/hole', hole, token)
+    await api('stock/discard', { ticket }, '', 401)
+    await api('stock/discard', {}, token, 400)
+    await api('stock/discard', { ticket }, other.token, 409)
+    await api('stock/discard', { ticket: first.ticket }, token, 409)
+    assert.equal((await api('stock', undefined, token)).activeRound.ticket, ticket)
+    assert.deepEqual(await api('stock/discard', { ticket }, token), { id: 'stock', ticket, name, discarded: true })
+    const after = await api('stock', undefined, token)
+    assert.equal(after.activeRound, null)
+    assert.equal(after.personal.score, 108)
+    assert.equal((await api('stock/hole?index=0', undefined, token)).personal.score, 12)
+    assert.equal((await api('back', undefined, token)).activeRound.ticket, another.ticket)
+    await api('stock/start', { resume: true }, token, 409)
+    await api('stock/hole', hole, token, 409)
+    await api('stock/finish', { ...finish, ticket }, token, 409)
+    const retry = await api('stock/discard', { ticket }, token, 409)
+    assert.equal(retry.code, 'expired')
+    assert.equal(retry.name, name)
+    const next = await api('stock/start', {}, token)
+    assert.notEqual(next.ticket, ticket)
+    await api('stock/discard', { ticket }, token, 409)
+    assert.equal((await api('stock', undefined, token)).activeRound.ticket, next.ticket)
+  })
+
   test(label + ': enforces checkpoints, replacement protection, finish consistency, and concurrency', async (t) => {
     const api = await createClient(t)
     const { token } = await api('players', { name: 'ContractUser' }, '', 201)
