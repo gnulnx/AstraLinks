@@ -64,6 +64,8 @@ On that shot, the position, normal, cut, bank and index buffers totaled 2,271,21
 
 The recovered build crashed WebKit while constructing rocks at Spillway, Bridal Veil, Midstation, The Needle, Snowmelt and Stillwater. Reusing the angular samples and ring profile retains the seeded formations. Include all 18 tee launches whenever changing landscape meshes or materials. On the review M1 Max, two complete Chrome practice passes after the fixes had median launches of 263 and 264 ms. Swing samples and phone checks use browser emulation. Test real Android and iPhone hardware before public release.
 
+With two CPU cores and SwiftShader, a quick shot could queue more than 20 draws before the first one finished. A solo refresh took over 30 seconds even though the server replied in 4 ms. Recognized software renderers now start on the low tier and check for completion before submitting another frame. The swing meter runs independently. Hardware and unidentified renderers keep their usual high-quality start. Run `npm run test:stall` to check the swing, aiming and reloads in solo, ranked and Daily play.
+
 ## December 23 recovery history
 
 The laptop and workstation share the `timberfall-ridge` branch. The recovered game code ends at `075a0c8`. At recovery, GitHub had the original 18-hole course at `790f67d` and the laptop had six additional commits. Use `git log --oneline 790f67d..HEAD` to list them. The following notes describe the recovered snapshot.

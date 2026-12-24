@@ -63,7 +63,7 @@ try {
           await next()
           const snap = window.__astralinksPerf.snapshot()
           const recent = snap.frames.slice(-3)
-          if (snap.renderGuardArmed && recent.every((f) => f.skipped && f.rafDt <= 50)) break
+          if (snap.renderGuardArmed && recent.every((f) => f.skipped && f.reason !== 'gpu-pending' && f.rafDt <= 50)) break
           if (performance.now() - started > 15000) throw Error('Software renderer did not settle')
         }
       }

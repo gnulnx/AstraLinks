@@ -92,7 +92,7 @@ function lighthouse(group,x,y,z) {
   }
 }
 
-export function createScene(canvas, readHud) {
+export function createScene(canvas, readHud, renderGuard) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'})
   let quality = { name: 'high', maxPixelRatio: 1.7, shadows: true, shadowMapSize: 2048 }
   let pendingQuality = null
@@ -110,6 +110,7 @@ export function createScene(canvas, readHud) {
       : String(gl?.getParameter?.(gl.RENDERER) || '')
     return glRenderer
   }
+  renderGuard?.trackRenderer(renderer.getContext(), readRendererString())
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.045,3200)
   scene.background=new T.Color('#b7d4da')
   scene.fog=new T.FogExp2('#b7d0cc',.0013)
@@ -174,6 +175,7 @@ export function createScene(canvas, readHud) {
   let swingSettleUntil = 0
   let pendingSettleMs = 0
   const onContextRestored = () => {
+    renderGuard?.clearFence(true)
     shadowDirty = true
   }
   canvas.addEventListener('webglcontextrestored', onContextRestored)
@@ -773,6 +775,7 @@ export function createScene(canvas, readHud) {
     }
   }
   return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,trainContact:(now)=>train?.contact(now),elevationAt:(p)=>height(p.x,p.z),dispose(){
+    renderGuard?.clearFence()
     canvas.removeEventListener('webglcontextrestored', onContextRestored)
     sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()

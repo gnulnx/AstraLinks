@@ -102,6 +102,25 @@ export function createRenderGuard(options = {}) {
   let renderedFrames = 0
   let skippedFrames = 0
   let hidden = false
+  let softwareGL = null
+  let fence = null
+
+  // Software rasterizers can accept dozens of expensive draws while rAF
+  // still reports 60 Hz. Start conservatively and let the normal upgrade
+  // rules raise quality when completed draws actually keep up.
+  function trackRenderer(gl, name) {
+    if (!/SwiftShader|llvmpipe|softpipe|Software Rasterizer|Microsoft Basic Render Driver/i.test(name)) return
+    softwareGL = gl
+    tierIndex = 0
+    swingGuardArmed = true
+    cfg.warmupFrames = 0
+    warmupRemaining = 0
+  }
+
+  function clearFence(contextRestored = false) {
+    if (fence && !contextRestored) softwareGL.deleteSync(fence)
+    fence = null
+  }
 
   function tier() {
     return QUALITY_TIERS[TIER_ORDER[tierIndex]]
@@ -162,6 +181,19 @@ export function createRenderGuard(options = {}) {
     let tierChanged = false
 
     if (!hidden && rafDelta !== null) updateCadence(rafDelta)
+
+    // A zero-timeout poll leaves the DOM and shot clock running. Don't
+    // even query GL during a guarded swing. Measure the whole draw cycle
+    // once its fence signals, including any intervening fast callbacks.
+    if (fence) {
+      // We cannot time completion across an interval where polling is
+      // suspended. Charging the whole backswing would delay ball flight.
+      const suspended = hidden || (swingActive && swingGuardArmed)
+      if (suspended) clearPendingRender()
+      if (suspended || softwareGL.clientWaitSync(fence, 0, 0) === softwareGL.TIMEOUT_EXPIRED)
+        return { measuredCycleMs, tierChanged, quality: tier(), swingGuardArmed }
+      clearFence()
+    }
 
     let cycle = null
     if (pendingRenderMeasure) {
@@ -307,6 +339,10 @@ export function createRenderGuard(options = {}) {
       skippedFrames++
       return { render: false, reason: 'swing-guard' }
     }
+    if (fence) {
+      skippedFrames++
+      return { render: false, reason: 'gpu-pending' }
+    }
     // H3: Reserve rendering-free rAF callbacks after a severe stall so DOM updates
     // and user input are guaranteed paint slots even when a redraw is requested.
     if (cooldownSkipFrames > 0) {
@@ -338,6 +374,7 @@ export function createRenderGuard(options = {}) {
 
   // Call immediately after submitting renderer.render().
   function markRendered(now) {
+    if (softwareGL) fence = softwareGL.fenceSync(softwareGL.SYNC_GPU_COMMANDS_COMPLETE, 0)
     renderedFrames++
     lastRenderSubmittedAt = now
     pendingRenderMeasure = true
@@ -380,6 +417,8 @@ export function createRenderGuard(options = {}) {
   }
 
   return {
+    trackRenderer,
+    clearFence,
     beginFrame,
     shouldRender3D,
     markRendered,
