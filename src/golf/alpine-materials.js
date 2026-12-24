@@ -72,23 +72,33 @@ export function outcrops(world, number) {
     faces = [],
     colors = []
   const r = random(108 + number)
+  // Reuse the ring profile and angular samples across beds. With a new
+  // iterator and profile for each rock, WebKit crashed on larger cliffs.
+  const levels = [-1, -0.48, 0.04, 0.46, 0.76, 0.93, 1]
+  const widths = [0.69, 1, 0.98, 0.91, 0.8, 0.62, 0]
+  const count = 11
+  const radii = new Float64Array(count)
+  const east = new Float64Array(count)
+  const north = new Float64Array(count)
   // Fractured beds with a shared strike, narrowing toward the summit.
   function rock(color, x, y, n, w, h, d, tilt = 0) {
     const tint = new T.Color(color).convertLinearToSRGB()
-    const count = 11
     const yaw = r() * TAU
-    const radii = Array.from({ length: count }, () => 0.81 + 0.34 * r())
-    const levels = [-1, -0.48, 0.04, 0.46, 0.76, 0.93, 1]
-    for (const [j, level] of levels.entries()) {
-      const scale = [0.69, 1, 0.98, 0.91, 0.8, 0.62, 0][j]
+    for (let i = 0; i < count; i++) {
+      const angle = yaw + (TAU * i) / count
+      radii[i] = 0.81 + 0.34 * r()
+      east[i] = Math.cos(angle)
+      north[i] = Math.sin(angle)
+    }
+    for (let j = 0; j < levels.length; j++) {
+      const level = levels[j], scale = widths[j]
       const bed = 0.89 + 0.2 * r()
       const start = pos.length / 3
       for (let i = 0; i < count; i++) {
-        const a = yaw + (TAU * i) / count
         const radius = scale * radii[i] * bed * (0.87 + 0.22 * r())
-        const dx = w * (Math.cos(a) * radius + tilt * level)
+        const dx = w * (east[i] * radius + tilt * level)
         const dy = h * (level + scale * (r() - 0.5) * 0.13) + tilt * dx
-        pos.push(x + dx, y + dy, -n + Math.sin(a) * d * radius)
+        pos.push(x + dx, y + dy, -n + north[i] * d * radius)
         const shade = 0.84 + 0.18 * r() + level * 0.16
         colors.push(tint.r * shade, tint.g * shade, tint.b * shade)
         if (j) {

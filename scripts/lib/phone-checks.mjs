@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { timberfallFull, bearing } from '../../src/golf/course.js'
+import { newRound, takeShot } from '../../src/golf/round.js'
 
 // Check the usable hit area, including overlays, after fonts and layout settle.
 async function checkControls(page, selectors) {
@@ -30,12 +32,12 @@ async function checkControls(page, selectors) {
 
 // Inspect the actual WebGL projection in CSS pixels, including the header offset.
 // The world canvas can fill the screen even when the swing panel hides the ball.
-async function checkAddress(page, mountain = false) {
+async function checkAddress(page, panorama) {
   await page.waitForSelector('#game:not([hidden]) #swing:enabled')
-  if (mountain) {
+  if (panorama) {
     // The course renders a gradient until the textures arrive.
-    await page.waitForFunction(() => ['split-summit', 'conifers', 'limestone'].every((name) =>
-      performance.getEntriesByName(location.origin + '/golf/' + name + '.webp').length > 0))
+    await page.waitForFunction((sky) => [sky, 'conifers', 'limestone'].every((name) =>
+      performance.getEntriesByName(location.origin + '/golf/' + name + '.webp').length > 0), panorama)
   }
   await page.waitForLoadState('networkidle')
   await page.evaluate(() => window.__astralinksPerf.enable())
@@ -60,6 +62,28 @@ async function checkAddress(page, mountain = false) {
   console.log('Ball clearance', gap.toFixed(1), 'CSS px')
   assert.ok(visible && gap >= 14, 'ball is covered or too close to the swing panel')
   await checkControls(page, '#exitGame #club #left #right #stop #spin #flyover #swing')
+}
+
+// Save and reload the real No. 11 shot inside this disposable browser profile.
+// A resumed hole must also fit the ball without the original flight animation.
+async function needleRecovery(page, url, capture) {
+  const course = timberfallFull
+  const wind = { mph: 14, heading: 86 * Math.PI / 180 }
+  const round = newRound(course, 1, wind)
+  round.hole = course.holes.findIndex((hole) => hole.layout === 'needle')
+  const { tee, pin } = course.holes[round.hole]
+  round.winds = Array(round.hole + 1).fill(wind)
+  round.players[0].scores = Array(round.hole).fill(4)
+  round.players[0].ball = { ...tee }
+  takeShot(course, round, { aim: bearing(tee, pin) - 4 * Math.PI / 180, club: 2, power: 1, timing: 0 })
+  assert.equal(round.last, 'Clean strike · 181 yd · Rough')
+  await page.evaluate((save) => localStorage.setItem('astralinks.solo.v1', save), JSON.stringify({ course, round }))
+  await page.goto(url)
+  await page.tap('#resume')
+  await checkAddress(page, 'icefield')
+  assert.equal(await page.textContent('#holeLabel'), 'The Needle')
+  assert.equal(await page.textContent('#shotStats'), 'Stroke 2 · 27 yd · Rough')
+  await capture('needle-recovery')
 }
 
 async function sandSave(page, url, capture) {
@@ -136,15 +160,27 @@ export async function checkPhone(page, url, sizes, directory) {
         ['timberfall', 'timberback', 'timberfull'])
       await capture('routes')
       await page.tap('#courseRoutes button[value=timberfull]')
-      await checkAddress(page, true)
+      await checkAddress(page, 'split-summit')
       assert.equal(await page.textContent('#holeLabel'), 'First Car')
       assert.match(await page.textContent('#holeStats'), /^HOLE 01 \/ 18/)
       await capture('first-car')
     }
     const [width, height] = sizes[0]
     await page.setViewportSize({ width, height })
-    await checkAddress(page, true)
-    console.log('Rotated back to portrait, checking Tideline and Bell Meadow')
+    await checkAddress(page, 'split-summit')
+    // Different holes exercise different geometry, water and sky paths.
+    // Keep all 18 playable in both engines, including the larger rock meshes.
+    for (const hole of timberfallFull.holes.slice(1)) {
+      console.log('Practice', hole.name)
+      await page.goto(url + '/?practice=' + hole.layout)
+      await page.tap('#solo')
+      await checkAddress(page)
+      assert.equal(await page.textContent('#holeLabel'), hole.name)
+      assert.match(await page.textContent('#shotStats'), /^Stroke 1 .*Tee$/)
+      await capture('tee-' + hole.layout)
+    }
+    console.log('Checking saved recovery, Tideline, putting and Bell Meadow')
+    await needleRecovery(page, url, capture)
     await page.goto(url + '/?practice=stormbreak')
     await page.tap('#solo')
     await checkAddress(page)
