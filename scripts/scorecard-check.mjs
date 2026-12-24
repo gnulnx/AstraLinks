@@ -3,6 +3,7 @@ import { chromium } from 'playwright'
 import { createGolfHost } from '../server/host.js'
 import { tideline, tidelineBack, tidelineFull, timberfallBack, timberfallFull, coastalNine, blankHole } from '../src/golf/course.js'
 import { newRound } from '../src/golf/round.js'
+import { checkRoundControls } from './lib/round-controls-checks.mjs'
 
 const host = createGolfHost({ port: 0, hostname: '127.0.0.1' })
 const url = await host.listen()
@@ -86,6 +87,8 @@ try {
   await card(custom, [[12], [10]])
   assert.equal(await page.locator('#modalTitle').textContent(), custom.holes[0].name)
   console.log('PASS scorecards')
+  await page.close()
+  await checkRoundControls(browser, url)
 } finally {
   await browser.close()
   await host.close()

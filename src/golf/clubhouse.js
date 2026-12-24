@@ -1,5 +1,6 @@
 import './clubhouse.css'
 import './ranked-picker.css'
+import './round-controls.css'
 import {
   tideline,
   tidelineBack,
@@ -52,6 +53,7 @@ const tips = {
 }
 function routeCard(course) {
   const card = $('routeCard')
+  $('routeRegion').textContent = survey(course.holes[0])?.alpine ? 'CANADIAN ROCKIES' : 'MAINE'
   $('routeTitle').textContent = course.name
   const body = card.querySelector('tbody')
   const foot = card.querySelector('tfoot')
@@ -88,7 +90,7 @@ function routeCard(course) {
     count + (count === 1 ? ' hole' : ' holes') + ' open for play',
   )
   card.showModal()
-  card.scrollTop = 0
+  $('routeRows').scrollTop = 0
 }
 // A course owns one poster. Its playable routes keep their original IDs
 // for rankings, saved rounds, challenges and direct links.
@@ -176,30 +178,57 @@ export function clubhouse(library, onSelect, onRanked) {
   const current = () => selected.source ?? selected
   const selectedIndex = () => entries.findIndex((entry) => entry.routes.includes(selected))
   const preferred = (routes) => (routes.includes(selected) ? selected : routes[0])
-  function restore() {
+  function restore(returning = false) {
     const { course, art, preview, label } = selected,
       entry = entries[selectedIndex()],
       h = course.holes[holeIndex]
     const practiceNumber = h && holeNumber(course, holeIndex)
-    $('selectionMode').textContent = h
-      ? 'Practice   /   Hole ' + number(practiceNumber)
-      : label
-        ? 'Selected course   /   ' + label
-        : 'Selected course'
+    // A direct practice link still starts that hole. After playing it, put
+    // the full route back on the main menu and leave a replay on the card.
+    const replay = returning && h && !selected.practiceOnly
+    $('replayPractice').hidden = !replay
+    if (replay) $('replayPractice').setAttribute('aria-label', 'Replay hole ' + practiceNumber + ' · ' + h.name)
     $('selectionName').textContent = h ? h.name : entry.name
-    $('details').textContent = h
-      ? 'Par ' + h.par + '   •   ' + yards(h) + ' yd   •   ' + course.name
-      : stats(course)
     $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : (art ?? entry.art)) + '")'
     $('routing').hidden = !preview
-    $('playRanked').hidden = $('rankings').hidden || Boolean(h) || !rankedCourses.has(selected.id)
+    if (h) {
+      const hole = 'Hole ' + number(practiceNumber)
+      const details = 'Par ' + h.par + '   •   ' + yards(h) + ' yd'
+      $('selectionMode').textContent = replay
+        ? entry.name + (label ? '   /   ' + label : '')
+        : 'Practice   /   ' + hole
+      $('details').textContent = replay ? hole + '   •   ' + details : details + '   •   ' + course.name
+    } else {
+      $('selectionMode').textContent = label ? 'Selected course   /   ' + label : 'Selected course'
+      $('details').textContent = stats(course)
+    }
+    $('playRanked').hidden = $('rankings').hidden || !rankedCourses.has(selected.id)
     if (actions[active].hidden) highlight(0)
-    $('soloLabel').textContent = h
+    $('soloLabel').textContent = h && !replay
       ? h.layout === 'stormbreak'
         ? 'Play Stormbreak'
         : 'Practice solo'
       : 'Quick play'
-    onSelect(h ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
+    onSelect(h && !replay ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
+  }
+  $('replayPractice').onclick = () => {
+    restore()
+    $('solo').click()
+  }
+  function returnToClubhouse(played) {
+    // Resumed games come from storage and can belong to a different
+    // route than the last poster the player visited.
+    if (played === selected.course) holeIndex = -1
+    else if (played) {
+      const saved = JSON.stringify(played)
+      const route = entries.flatMap((entry) => entry.routes)
+        .find(({ course }) => course.name === played.name && JSON.stringify(course) === saved)
+      if (route) {
+        selected = route
+        holeIndex = -1
+      }
+    }
+    restore(true)
   }
   function load(id, layout) {
     entries = [...catalog, ...library().map(courseCard)]
@@ -490,5 +519,5 @@ export function clubhouse(library, onSelect, onRanked) {
       actions[active].click()
     }
   })
-  return { load, restore, current }
+  return { load, restore: returnToClubhouse, current }
 }

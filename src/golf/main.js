@@ -2,7 +2,8 @@ import { createOnline } from './online.js'
 import { dailyHole } from './daily.js'
 import { addSharing, sharedWind } from './share.js'
 import {
-  savedSolo, saveSolo, discardSolo, savedRanked, saveRanked, hideRanked, formatHoleProgress,
+  savedSolo, pendingSoloSave, soloSaveChanged, saveSolo, discardSolo,
+  savedRanked, saveRanked, hideRanked, formatHoleProgress,
 } from './progress.js'
 import { broadcast } from './broadcast.js'
 import { rememberShot } from './highlights.js'
@@ -336,10 +337,12 @@ function dialog(key, kicker, title, content, actions) {
 }
 modal.oncancel = (e) => {
   e.preventDefault()
-  if (dialogKey === 'exit' || dialogKey === 'discard') $('modalActions').firstElementChild.click()
+  if (dialogKey === 'replaceSolo') return $('modalActions').lastElementChild.click()
+  if (['exit', 'discard', 'help'].includes(dialogKey)) $('modalActions').firstElementChild.click()
 }
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
+  const played = isSoloRound() ? course : null
   launchGeneration++
   lastAnimateAt = 0
   renderGuard.clearPendingRender()
@@ -371,7 +374,7 @@ function leave(message = '') {
   loadedHole = -1
   closeDialog()
   switchScreen('lobby')
-  menu.restore()
+  menu.restore(played)
   refreshLobby()
   $('message').textContent = message
   if (location.search) history.replaceState(null, '', location.pathname)
@@ -495,13 +498,17 @@ function aimChange(degrees) {
   scene?.markShadowDirty(350)
   readout()
 }
+const idleSwingHint = matchMedia('(pointer: coarse)').matches
+  ? '3 taps · Gold then green'
+  : 'Tap / Space · Gold then green'
+$('swingHint').textContent = idleSwingHint
 function updateSwing(position = CENTER, shownPower = suggestedPower) {
   const phase = swingState?.phase ?? 'idle'
   const meter = $('swingMeter')
   if (meter.dataset.phase !== phase) {
     meter.dataset.phase = phase
     const [label, hint, action] = {
-      idle: ['Swing timing', 'Tap / Space · Gold then green', 'Start swing'],
+      idle: ['Swing timing', idleSwingHint, 'Start swing'],
       power: ['Backswing', 'Set power at the gold tick', 'Set power'],
       strike: ['Downswing', 'Press at the green line', 'Strike ball'],
     }[phase]
@@ -718,14 +725,7 @@ function showCard() {
     ])
     const nine = practiceRoute(course.holes[0].layout)
     if (course.holes[0].layout && rankedCourses.has(nine))
-      actions.splice(1, 0, [
-        'Play nine',
-        () => {
-          closeDialog()
-          menu.load(nine)
-          startSolo(null)
-        },
-      ])
+      actions.splice(1, 0, ['Play nine', () => quickPlay(nine)])
   }
   if (done && daily)
     actions.splice(1, 0, [
@@ -972,15 +972,14 @@ function send(data) {
   if (socket?.readyState !== 1 || !round) return
   socket.send(JSON.stringify({ ...data, turn: round.turn, match }))
 }
-$('help').onclick = () =>
+$('help').onclick = () => {
+  const help = $('shotHelp').content.cloneNode(true)
+  for (const el of help.querySelectorAll(lab ? '.round-help' : '.lab-help')) el.remove()
   dialog(
     'help',
-    'SHOT CONTROLS',
+    'THREE TAPS PER SWING',
     'How to play',
-    para(
-      lab ? 'Pick a start and switch HUD options on or off. Low view looks straight down the green from behind the ball. Grade is positive uphill. Arrows point downhill. The white line goes to the cup and gold shows your aim. Use left and right to aim, then tap three times to start, choose pace and strike. The ball returns to the same spot after each putt. Reset clears your aim and tally.' :
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick suggests power. For a layup, change clubs to target the pin. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
-    ),
+    help,
     [
       [
         'Back to round',
@@ -991,10 +990,13 @@ $('help').onclick = () =>
       ],
     ],
   )
+  $('modalBody').scrollTop = 0
+}
 function swing() {
   if (!ownTurn() || modal.open || swingState?.input) return
   const now = performance.now()
   if (!swingState) {
+    if (isSoloRound() && !round.turn && soloSaveChanged(round)) return leave(quickPlayChanged)
     swingState = { phase: 'power', start: now, meter: club === 5 ? puttScale : null }
     updateControls()
     updateSwing(CENTER, 0)
@@ -1244,12 +1246,12 @@ function exitText() {
     return 'Your round is saved on this device. Choose Resume in the clubhouse to pick up here.'
   return 'This browser couldn’t save the round. Leaving will lose your progress.'
 }
-$('resume').onclick = () => {
-  const saved = savedSolo()
+function resumeSolo(saved) {
   if (!saved) return refreshLobby()
   course = saved.course
   startSolo(null, saved.round)
 }
+$('resume').onclick = () => resumeSolo(savedSolo())
 $('resumeRanked').onclick = async () => {
   const saved = savedRanked()
   if (!saved) return refreshLobby()
@@ -1273,14 +1275,62 @@ $('resumeRanked').onclick = async () => {
     $('resumeRanked').disabled = false
   }
 }
-$('solo').onclick = () => startSolo(null)
-function startSolo(game, previous) {
+const quickPlayChanged = 'Your Quick Play save changed. Check the clubhouse and try again.'
+function quickPlay(nine) {
+  const target = nine ? rankedCourses.get(nine) : course
+  if (target.practice) return startSolo(null)
+  const fresh = newRound(target)
+  const saved = pendingSoloSave(fresh)
+  function start() {
+    if (modal.open) closeDialog()
+    if (nine) menu.load(nine)
+    startSolo(null, null, fresh)
+  }
+  if (!saved?.round.turn) return start()
+  launchGeneration++
+  $('message').textContent = ''
+  function cancel() {
+    closeDialog()
+    if (nine) showCard()
+    else refreshLobby()
+  }
+  function choose(resume) {
+    if (soloSaveChanged(fresh)) {
+      cancel()
+      if (nine) $('modalBody').prepend(para(quickPlayChanged))
+      else $('message').textContent = quickPlayChanged
+      return
+    }
+    if (!resume) return start()
+    closeDialog()
+    resumeSolo(saved)
+  }
+  const note = para('Resume where you left off, or start a new round on ' + target.name +
+    '. Your first stroke in the new round replaces this save.')
+  note.className = 'quick-play-warning'
+  modal.setAttribute('aria-describedby', 'modalKicker modalBody')
+  dialog(
+    'replaceSolo',
+    saved.course.name + ' · ' + formatHoleProgress(saved.course, saved.round.hole),
+    'Resume Quick Play?',
+    note,
+    [
+      ['Resume round', () => choose(true)],
+      ['Replace round', () => choose(false)],
+      ['Cancel', cancel],
+    ],
+  )
+  $('modalActions').firstElementChild.classList.add('primary')
+  $('modalActions').firstElementChild.focus()
+}
+$('solo').onclick = () => quickPlay()
+function startSolo(game, previous, fresh) {
   launchGeneration++
   if (!playingSurface()) return
   ranked = game
   let openingShot
   hasRankedSave = Boolean(game && !game.storageWarning)
-  round = previous || newRound(course)
+  round = previous || fresh || newRound(course)
   if (ranked) round.wind = ranked.winds[round.hole]
   else if (!previous) {
     round.target = challengeTarget
