@@ -2,10 +2,12 @@ import * as T from 'three'
 import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
-import { headlandPass,courseCamera,frameTee,highlightCamera } from './camera.js'
+import { headlandPass,courseCamera,clearGroundView,frameTee,highlightCamera } from './camera.js'
 import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
 import { surfaceImpacts } from './surface-impacts.js'
+import { surfaceDetail } from './surface-detail.js'
+import { buildLinksGround, linksBounds } from './ground-mesh.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
 import { inside, lie } from './course.js'
@@ -159,7 +161,7 @@ export function createScene(canvas, readHud) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
-  let chipCamera, chipView, impacts, currentHole
+  let chipCamera, chipView, impacts, detail, currentHole
   let teeHud
   let featureHole = false
   let shadowDirty = true
@@ -281,6 +283,7 @@ export function createScene(canvas, readHud) {
       scene.fog.density=.0013
       buildLinks(hole,terrain)
     }
+    detail = surfaceDetail(world, hole, terrain)
     impacts = surfaceImpacts(world, hole, height)
     ballMesh.visible=true
     ballMesh.material.emissive.set('#000000')
@@ -299,9 +302,8 @@ export function createScene(canvas, readHud) {
       .map(({ x, z }) => V(x, 0, z))
       .filter((point, i, points) => !i || point.distanceToSquared(points[i - 1]) > 0)
     flyoverPath = new T.CatmullRomCurve3(cameraPath)
-    const bounds=[...path,...hole.water,...hole.bunkers,...hole.trees,...(hole.terrain ?? [])]
-    const xmin=Math.min(-222,...bounds.map(p=>p.x-(p.rx||0)-135)), xmax=Math.max(222,...bounds.map(p=>p.x+(p.rx||0)+135))
-    const zmin=Math.min(...bounds.map(p=>p.z-(p.rz||0)))-175,zmax=Math.max(88,...bounds.map(p=>p.z+100))
+    const bounds=linksBounds(hole)
+    const {xmin,xmax,zmin,zmax}=bounds
     const r=random(331+Math.floor(Math.abs(pin.z)*11+Math.abs(pin.x)*7))
     const { edge: { shoreAt, landEnd }, landEdge, centerAt, fairwayDistance, ponds } = terrain
     const texw=1536,texh=Math.min(3072,Math.max(1024,Math.round(texw*(zmax-zmin)/(xmax-xmin))))
@@ -354,13 +356,7 @@ export function createScene(canvas, readHud) {
         float bands=.91+.09*sin(terrainPoint.y*1.5+terrainPoint.x*.06);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.29,.24,.17)*bands*(.72+micro*.65),rock*.86);`)
     }
-    const nx=Math.ceil((xmax-xmin)/2.75),nz=Math.ceil((zmax-zmin)/2.75),points=[],uvs=[],idx=[]
-    for(let j=0;j<=nz;j++) for(let i=0;i<=nx;i++){
-      const x=xmin+i/nx*(xmax-xmin),z=zmin+j/nz*(zmax-zmin)
-      points.push(x,height(x,z),z);uvs.push(i/nx,1-j/nz)
-      if(i<nx && j<nz){const a=j*(nx+1)+i;idx.push(a,a+nx+1,a+1,a+1,a+nx+1,a+nx+2)}
-    }
-    addMesh(world,geometry(points,idx,null,uvs),terrainMat).userData.playingSurface = true
+    buildLinksGround(world,terrain,terrainMat,bounds)
     const waterMat=new T.ShaderMaterial({
       uniforms:{t:{value:0},deep:{value:new T.Color('#377f8a')},pale:{value:new T.Color('#a6c3c0')}},
       vertexShader:'varying vec3 p;void main(){p=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}',
@@ -539,6 +535,7 @@ export function createScene(canvas, readHud) {
     ballShadow.position.set(ball.x+.035,h+.048,ball.z+.02)
     ballShadow.visible=y<8
     const origin=shot?.from ?? ball, bearing=shot?.address ?? aim
+    detail(origin, shot)
     const ground=height(origin.x,origin.z)
     const right=Math.cos(bearing), forward=Math.sin(bearing)
     const playingClub=shot?.club ?? club
@@ -672,6 +669,8 @@ export function createScene(canvas, readHud) {
     else{camera.position.lerp(desired,1-Math.exp(-dt*9));focus.lerp(look,1-Math.exp(-dt*9))}
     if (!cut) fov=T.MathUtils.lerp(camera.fov,fov,1-Math.exp(-dt*9))
     if (Math.abs(camera.fov-fov)>.01) {camera.fov=fov; camera.updateProjectionMatrix()}
+    if (mode === 'aim' && !chipView && !lowView)
+      clearGroundView(camera.position, ballMesh.position, height)
     camera.lookAt(focus)
     ballMesh.visible=true
     if(cove) {

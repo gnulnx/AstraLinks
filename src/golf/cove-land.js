@@ -1,5 +1,6 @@
+import { addGround } from './ground-mesh.js'
 import * as T from 'three'
-import { teeRadius, sandRadius } from './cove.js'
+import { CUT_RANGE, writeCuts } from './surface-detail.js'
 import { addMesh, geometry, TAU, random } from './geometry.js'
 import { grain } from './cove-water.js'
 import { lakeShader, stoneShader } from './alpine-materials.js'
@@ -28,17 +29,18 @@ function sampleAcross(u, left, right, lo, hi, midFrac = 0.7) {
   const outsideSpan = leftSpan + rightSpan
   const rightFrac = outsideSpan > 0 ? (1 - midFrac) * (rightSpan / outsideSpan) : 0
   const leftFrac = 1 - midFrac - rightFrac
-  // u runs from right (0) to left (1), matching the original rim-first winding order.
+  // Stay dense just beyond the edge of the cut. The rough can contain an
+  // entire hollow before the first vertex of a linearly spaced outer span.
+  const spread = (t) => t * (0.14 + 0.86 * t * t)
   if (u <= rightFrac && rightFrac > 0) {
-    const t = u / rightFrac
-    return right - rightSpan * (t * t * 0.35 + t * 0.65)
+    return cHi + rightSpan * spread(1 - u / rightFrac)
   }
   if (u <= rightFrac + midFrac) {
     const t = (u - rightFrac) / midFrac
     return cHi - midSpan * t
   }
   const t = leftFrac > 0 ? (u - rightFrac - midFrac) / leftFrac : 1
-  return cLo - leftSpan * (t * 0.35 + t * t * 0.65)
+  return cLo - leftSpan * spread(t)
 }
 
 function smoothstep(edge0, edge1, x) {
@@ -54,7 +56,6 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   const {
     height,
     greenRadius,
-    apronRadius,
     edge: { stations },
   } = terrain
   const pos = [],
@@ -102,7 +103,6 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   const greenZMin = gMinZ - 3
   const greenZMax = gMaxZ + 3
   const bunkerBands = hole.bunkers.map((b) => [b.z - b.rz - 4, b.z + b.rz + 4])
-  const rowCountRef = { count: 0 }
 
   function rowSpacing(z, slope) {
     // Keep the complete playable green footprint and collar at tight 0.29 yd longitudinal spacing.
@@ -144,33 +144,27 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     if (hole.layout === 'snowmelt' && z < -348) corLo = Math.min(corLo, -91)
     const focusLo = corLo + (greenLo - corLo) * greenFocus
     const focusHi = corHi + (greenHi - corHi) * greenFocus
-    const midFrac = 0.7 + 0.19 * greenFocus
+    const midFrac = 0.62 + 0.05 * greenFocus
     for (let i = 0; i <= across; i++) {
       const u = i / across
       const basePx = terrain.plan
         ? Math.max(left, sampleAcross(u, left, x, focusLo, focusHi, midFrac))
         : greenFocus > 0
           ? (1 - greenFocus) * (x - width * u - (240 + x - width) * u ** 6) +
-            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, 0.89))
+            greenFocus * Math.max(left, sampleAcross(u, left, x, greenLo, greenHi, midFrac))
           : x - width * u - (240 + x - width) * u ** 6
       const px = Math.max(left, Math.min(x, basePx))
       const y = height(px, z)
       pos.push(px, y, z)
       if (terrain.plan?.alpine) bank.push(terrain.plan.margin?.(px,-z) ?? 100,
         y - (terrain.plan.level?.(px, -z) ?? 0))
-      cut.push(
-        teeRadius(px, z),
-        apronRadius(px, z),
-        greenRadius(px, z),
-        Math.min(3, ...hole.bunkers.map((b) => sandRadius(px, z, b))),
-      )
+      writeCuts(cut, cut.length, hole, terrain, px, z)
       if (i && base) {
         const a = base + i,
           b = a - across - 1
         faces.push(a, b, a - 1, a - 1, b, b - 1)
       }
     }
-    rowCountRef.count++
   }
 
   for (let i = 1; i < stations.length; i++) {
@@ -195,9 +189,6 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
     row(-end)
   }
 
-  // Compute seamless vertex normals once on the continuous surface before chunking.
-  const fullGround = geometry(pos, faces)
-  const fullNormals = fullGround.attributes.normal.array
   const bunkerUniforms = new Float32Array(12 * 4)
   hole.bunkers.slice(0, 12).forEach((b, i) => bunkerUniforms.set([b.x, b.z, b.rx, b.rz], i * 4))
 
@@ -238,7 +229,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
         #ifdef ALPINE
           margin=bank;
         #endif
-        p=position; norm=normal; mask=cut;
+        p=position; norm=normal; mask=cut*${CUT_RANGE.toFixed(1)};
         vec3 transformed=position;
         vec3 transformedNormal=normalMatrix*normal;
         vec4 worldPosition=modelMatrix*vec4(transformed,1.);
@@ -439,40 +430,7 @@ export function buildLand(world, hole, terrain, grass, clock, puttingLab = false
   // clearWorld releases shader-owned maps with their terrain material.
   if (limestone) grassMat.map = limestone
 
-  // Split into contiguous Z-band chunks sharing boundary rows (zero seams, full frustum culling).
-  const stride = across + 1
-  const totalRows = rowCountRef.count
-  const chunkRows = 40
-  for (let startRow = 0; startRow < totalRows - 1; startRow += chunkRows) {
-    const endRow = Math.min(totalRows - 1, startRow + chunkRows)
-    const rowsInChunk = endRow - startRow + 1
-    const vStart = startRow * stride
-    const vCount = rowsInChunk * stride
-    const chunkPos = new Float32Array(pos.slice(vStart * 3, (vStart + vCount) * 3))
-    const chunkNorm = new Float32Array(fullNormals.slice(vStart * 3, (vStart + vCount) * 3))
-    const chunkCut = new Float32Array(cut.slice(vStart * 4, (vStart + vCount) * 4))
-    const chunkFaces = []
-    for (let r = 1; r < rowsInChunk; r++) {
-      const base = r * stride
-      for (let i = 1; i <= across; i++) {
-        const a = base + i,
-          b = a - stride
-        chunkFaces.push(a, b, a - 1, a - 1, b, b - 1)
-      }
-    }
-    const g = new T.BufferGeometry()
-    g.setAttribute('position', new T.BufferAttribute(chunkPos, 3))
-    g.setAttribute('normal', new T.BufferAttribute(chunkNorm, 3))
-    if (bank.length) g.setAttribute('bank',new T.Float32BufferAttribute(bank.slice(vStart*2,(vStart+vCount)*2),2))
-    g.setAttribute('cut', new T.BufferAttribute(chunkCut, 4))
-    g.setIndex(chunkFaces)
-    g.computeBoundingSphere()
-    g.computeBoundingBox()
-    const mesh = addMesh(world, g, grassMat)
-    mesh.userData.playingSurface = true
-    mesh.receiveShadow = true
-  }
-  fullGround.dispose()
+  addGround(world, grassMat, across, pos, faces, { bank, cut })
   return west.length ? rim.concat(west.reverse()) : rim
 }
 

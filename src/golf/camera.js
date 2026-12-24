@@ -150,6 +150,19 @@ export function courseCamera(
   return fov
 }
 
+// A convex bank between the camera and a ball in a hollow can hide the
+// ball even with perfect turf. Test the final sightline after camera easing.
+export function clearGroundView(eye, ball, height) {
+  const dx = eye.x - ball.x, dz = eye.z - ball.z
+  const steps = Math.min(60, Math.ceil(Math.hypot(dx, dz) / 0.3))
+  for (let i = 1; i <= steps; i++) {
+    const u = i / steps
+    const ground = height(ball.x + dx * u, ball.z + dz * u)
+    const clearance = ground + 0.05 - (ball.y + (eye.y - ball.y) * u)
+    if (clearance > 0) eye.y += clearance / u
+  }
+}
+
 // At the tee the gaze is directly above the ball. Fit it above the measured
 // swing panel, sharing the correction between tilt and a wider mountain view.
 export function frameTee(eye, look, fov, ball, minY) {

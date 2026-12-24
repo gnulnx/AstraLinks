@@ -3,7 +3,7 @@ import test from 'node:test'
 import { Group, Ray, Triangle, Vector3 } from 'three'
 import { buildLand } from '../src/golf/cove-land.js'
 import { greenRead, practiceGreen, starts } from '../src/golf/green-read.js'
-import { tidelineFull, lie } from '../src/golf/course.js'
+import { timberfallFull, tidelineFull, lie } from '../src/golf/course.js'
 import { createTerrain } from '../src/golf/terrain.js'
 import { puttYards, traceRoll } from '../src/golf/roll.js'
 
@@ -75,9 +75,9 @@ test('the six visible putting lines agree with the physics and the HUD', () => {
   }
 })
 
-test('all 18 Tideline greens full footprints and perimeter fixtures match physics within 0.85 inches', () => {
+test('all 36 Tideline and Timberfall green footprints and perimeter fixtures match physics within 0.85 inches', () => {
   // H10: Scan the complete playable green footprint (including offset greens like Stormbreak Cove)
-  // plus all 7 Review 2 regression perimeter coordinates across all 18 official Tideline holes.
+  // plus all 7 Review 2 regression perimeter coordinates across the two eighteen-hole courses.
   const regressionFixtures = {
     'Stormbreak Cove': [[-27.8, -150]],
     'The Looking Glass': [
@@ -91,7 +91,7 @@ test('all 18 Tideline greens full footprints and perimeter fixtures match physic
     'Home Sound': [[5.85, -519.6]],
     'The Narrows': [[44.15, -378.2]],
   }
-  for (const hole of tidelineFull.holes) {
+  for (const hole of [...tidelineFull.holes, ...timberfallFull.holes]) {
     const terrain = createTerrain(hole)
     const visible = meshHeight(hole, terrain, false, 52)
     const { pin } = hole
