@@ -96,8 +96,14 @@
           <small id="selectionMode"></small>
           <h2 id="selectionName"></h2>
           <p id="details"></p>
-          <button id="resume" hidden></button>
-          <button id="resumeRanked" hidden></button>
+          <div class="saved-round" id="soloSave" hidden>
+            <button id="resume"></button>
+            <button id="discardSolo" aria-label="Discard Quick Play round" aria-haspopup="dialog">Discard</button>
+          </div>
+          <div class="saved-round" id="rankedSave" hidden>
+            <button id="resumeRanked"></button>
+            <button id="discardRanked" aria-label="Discard ranked round" aria-haspopup="dialog">Discard</button>
+          </div>
           <button id="routing"><svg viewBox="0 0 24 20"><path d="M1 1h22v18H1zM1 7h22M1 13h22M9 7v12m7-12v12" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Scorecard</button>
         </aside>
         <div class="key-strip"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Select</span></div>
@@ -123,7 +129,10 @@
             <div id="myRank" hidden></div>
             <div class="rank-actions">
               <button id="rankStart">Play ranked</button>
-              <button id="rankDiscard" type="button" hidden>Start new round</button>
+              <div id="rankOptions" hidden>
+                <button id="rankDiscard" type="button">Start new round</button>
+                <button id="rankAbandon" type="button" aria-haspopup="dialog">Discard round</button>
+              </div>
             </div>
           </form>
           <div id="playerTools" hidden>

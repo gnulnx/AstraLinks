@@ -161,15 +161,26 @@
   white-space: nowrap;
   box-shadow: 0 3px #cd6b31;
 }
-#board #rankDiscard {
+#rankOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#board #rankOptions button {
+  flex: auto;
+  min-height: 44px;
   background: transparent;
   color: #ffda84;
   border: 1px solid #ffda8480;
-  padding: 8px 16px;
+  padding: 10px;
   font: 700 16px var(--title);
   white-space: nowrap;
 }
-#board #rankDiscard:hover {
+#board #rankOptions #rankAbandon {
+  border-color: #93b2a5;
+  color: #fff8db;
+}
+#board #rankOptions button:hover {
   background: #134948;
 }
 #myRank,
@@ -240,6 +251,8 @@
 #board .board-top small { text-transform: uppercase; }
 #boardClose { color: #fff8db; }
 #board.rank-intro #rankEntry { display: grid; gap: 20px; padding: 22px 24px 10px; }
+#board.rank-intro #rankEntry:has(#rankOptions:not([hidden])) { justify-content: stretch; }
+#board.rank-intro .rank-actions:has(#rankOptions:not([hidden])) { width: 100%; }
 #board.rank-intro #claim { max-width: none; }
 #claim label { font: italic 800 24px/1 var(--title); letter-spacing: .01em; }
 .rank-intro #claim label { font-size: 29px; }

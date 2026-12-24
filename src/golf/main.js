@@ -1,11 +1,14 @@
 import { createOnline } from './online.js'
 import { dailyHole } from './daily.js'
 import { addSharing, sharedWind } from './share.js'
-import { savedSolo, saveSolo, savedRanked, saveRanked, formatHoleProgress } from './progress.js'
+import {
+  savedSolo, saveSolo, discardSolo, savedRanked, saveRanked, hideRanked, formatHoleProgress,
+} from './progress.js'
 import { broadcast } from './broadcast.js'
 import { rememberShot } from './highlights.js'
 import {
   rankings,
+  discardRanked,
   postScore,
   dailyShot,
   topShots,
@@ -71,25 +74,31 @@ let lastAnimateAt = 0
 let prevTvActive = false
 let forceRenderOnce = true
 let launchGeneration = 0
-let lastRankedSaveOk = true
+let hasRankedSave = false
 let ranked = null,
   privateMatch = false,
   sharedWinds = null
 $('rankings').hidden = !boardsEnabled
 $('daily').hidden = !boardsEnabled
 function refreshLobby() {
-  const saved = savedSolo()
-  $('resume').hidden = !saved
-  if (saved)
-    $('resume').textContent =
-      'Resume ' + saved.course.name + ' · ' + formatHoleProgress(saved.course, saved.round.hole)
-  const savedRank = boardsEnabled ? savedRanked() : null
-  $('resumeRanked').hidden = !savedRank
-  if (savedRank)
-    $('resumeRanked').textContent =
-      'Resume ranked ' + savedRank.course.name + ' · ' + formatHoleProgress(savedRank.course, savedRank.hole)
+  function showSave(row, saved, label) {
+    const [resume, discard] = row.children
+    row.hidden = !saved
+    discard.onclick = saved ? () => confirmDiscard(saved) : null
+    if (!saved) return resume.replaceChildren()
+    const progress = document.createElement('span')
+    progress.textContent = formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
+    resume.replaceChildren(label + ' ' + saved.course.name + ' ', progress)
+  }
+  showSave($('soloSave'), savedSolo(), 'Resume')
+  showSave($('rankedSave'), boardsEnabled && savedRanked(), 'Resume ranked')
   $('dailyName').textContent = dailyHole().hole.name
 }
+function refreshIfInLobby() {
+  if (screen === 'lobby') refreshLobby()
+}
+window.addEventListener('storage', refreshIfInLobby)
+$('board').addEventListener('close', refreshIfInLobby)
 function handleFocusLoss(hidden) {
   if (!swingState) return
   if (!swingState.input) {
@@ -112,7 +121,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     renderGuard.markInteractive(performance.now())
     forceRenderOnce = true
-    if (screen === 'lobby') refreshLobby()
+    refreshIfInLobby()
   }
 })
 window.addEventListener('resize', () => {
@@ -301,6 +310,7 @@ if (sharedWinds) {
 refreshLobby()
 function closeDialog() {
   if (modal.open) modal.close()
+  modal.removeAttribute('aria-describedby')
   dialogKey = ''
 }
 function dialog(key, kicker, title, content, actions) {
@@ -323,7 +333,7 @@ function dialog(key, kicker, title, content, actions) {
 }
 modal.oncancel = (e) => {
   e.preventDefault()
-  if (dialogKey === 'exit') $('modalActions').firstElementChild.click()
+  if (dialogKey === 'exit' || dialogKey === 'discard') $('modalActions').firstElementChild.click()
 }
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
@@ -349,7 +359,7 @@ function leave(message = '') {
   match = ''
   round = null
   ranked = null
-  lastRankedSaveOk = true
+  hasRankedSave = false
   spin = 'none'
   flight = null
   waitingForSettle = false
@@ -670,7 +680,7 @@ function showCard() {
               nextHole(course, round)
               if (ranked) {
                 round.wind = ranked.winds[round.hole]
-                lastRankedSaveOk = saveRanked(ranked, { expectedTicket: ranked.ticket })
+                saveRankedRound()
                 if (round.stage !== 'finished') syncRankedCheckpoints(course, ranked).catch(() => {})
               }
               if (isSoloRound()) {
@@ -1042,7 +1052,7 @@ function strike(input, now, commitment = null) {
   if (shot) {
     if (ranked) {
       ranked.shots.push(input)
-      lastRankedSaveOk = saveRanked(ranked, { expectedTicket: ranked.ticket })
+      saveRankedRound()
       // H1: Checkpoint completed holes immediately, decoupled from scorecard leaderboard UI.
       if (round.stage === 'card') syncRankedCheckpoints(course, ranked).catch(() => {})
     } else if (isSoloRound()) saveSolo(course, round)
@@ -1090,10 +1100,82 @@ const openBoard = rankings(
     startSolo(game, game.round)
   },
   practiceDaily,
+  confirmDiscard,
 )
+
+function confirmDiscard(saved, onDiscarded) {
+  // Cancel any pending clubhouse launch and act on the displayed round only.
+  launchGeneration++
+  $('message').textContent = ''
+  const isRanked = Boolean(saved.ticket)
+  const progress = formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
+  const owner = saved.player ? ' for ' + saved.player : ''
+  const note = para(
+    isRanked
+      ? 'This ends the round' + owner + ' on all devices. Posted scores stay on the leaderboard.'
+      : 'This removes the saved round from this device. You won’t be able to resume it.',
+  )
+  note.setAttribute('role', 'status')
+  function close() {
+    closeDialog()
+    refreshLobby()
+  }
+  function finish() {
+    close()
+    if (onDiscarded) onDiscarded()
+    else $(isRanked && !$('playRanked').hidden ? 'playRanked' : 'solo').focus({ preventScroll: true })
+  }
+  function hidePrompt() {
+    if (hideRanked(saved)) finish()
+    else note.textContent = 'Couldn’t hide the save. Check this browser’s storage settings.'
+  }
+  const choices = [['Keep round', close], ['Discard round', discard]]
+  if (isRanked && !onDiscarded) choices.push(['Hide on this device', hidePrompt])
+  modal.setAttribute('aria-describedby', 'modalKicker modalBody')
+  dialog(
+    'discard',
+    saved.course.name + ' · ' + progress,
+    isRanked ? 'Discard ranked round?' : 'Discard Quick Play round?',
+    note,
+    choices,
+  )
+  const actions = $('modalActions')
+  const [keep, remove, hide] = actions.children
+  if (hide) hide.hidden = true
+  keep.classList.add('primary')
+  async function discard() {
+    for (const button of actions.children) button.disabled = true
+    try {
+      if (isRanked) {
+        note.textContent = 'Discarding ranked round…'
+        await discardRanked(saved)
+      } else if (!discardSolo(saved)) {
+        throw new Error('The save changed or is unavailable. Check the clubhouse and try again.')
+      }
+    } catch (error) {
+      note.textContent = error.message
+      keep.textContent = 'Cancel'
+      remove.textContent = 'Retry'
+      if (hide) {
+        note.textContent += ' You can hide this prompt and keep the shots on this device.'
+        hide.hidden = false
+      }
+      for (const button of actions.children) button.disabled = false
+      keep.focus()
+      return
+    }
+    finish()
+  }
+}
 
 function isSoloRound() {
   return round && !ranked && !socket && !course.practice && round.players.length === 1
+}
+function saveRankedRound() {
+  // Once claimed, a ticket removed by another tab must stay gone.
+  const saved = saveRanked(ranked, { requireExisting: hasRankedSave })
+  if (saved) hasRankedSave = true
+  return saved
 }
 function exitText() {
   if (socket) return 'Leaving closes the round for both players. Refreshing reconnects automatically.'
@@ -1102,8 +1184,7 @@ function exitText() {
     if (!ranked.shots?.length) {
       return 'No strokes recorded yet. You can resume this ranked round or start a new one from the clubhouse.'
     }
-    const localSaved = saveRanked(ranked, { expectedTicket: ranked.ticket })
-    lastRankedSaveOk = localSaved
+    const localSaved = saveRankedRound()
     const acked = ranked.ackedHoles || 0
     const warnSuffix = ranked.storageWarning ? ' ' + ranked.storageWarning : ''
     if (localSaved && acked > 0) {
@@ -1181,7 +1262,7 @@ function startSolo(game, previous) {
   if (!playingSurface()) return
   ranked = game
   let openingShot
-  lastRankedSaveOk = true
+  hasRankedSave = Boolean(game && !game.storageWarning)
   round = previous || newRound(course)
   if (ranked) round.wind = ranked.winds[round.hole]
   else if (!previous) {

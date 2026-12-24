@@ -4,6 +4,9 @@ import { newRound, nextHole, takeShot } from './round.js'
 const key = 'astralinks.solo.v1'
 const rankedKey = 'astralinks.ranked.v1'
 const RANKED_MAX_AGE_MS = 7 * 86400000
+// Remember the exact save each live round loaded or wrote. A new Quick Play
+// can replace a save, but a stale tab cannot restore a discard or erase a newer round.
+const soloSnapshots = new WeakMap()
 
 // Guarded storage lookup: never throws SecurityError when storage is blocked.
 export function safeStorage(explicit) {
@@ -27,7 +30,8 @@ export function savedSolo(explicitStorage) {
   try {
     const storage = safeStorage(explicitStorage)
     if (!storage) return
-    const saved = JSON.parse(storage.getItem(key))
+    const snapshot = storage.getItem(key)
+    const saved = JSON.parse(snapshot)
     if (!saved || !validCourse(saved.course) || !Array.isArray(saved.round?.winds)) return
     const { round, course } = saved
     const p = round.players[0]
@@ -39,6 +43,7 @@ export function savedSolo(explicitStorage) {
       ![p.ball.x, p.ball.z, round.wind.heading, round.wind.mph].every(Number.isFinite)
     )
       return
+    soloSnapshots.set(round, snapshot)
     return saved
   } catch {}
 }
@@ -47,8 +52,25 @@ export function saveSolo(course, round, explicitStorage) {
   try {
     const storage = safeStorage(explicitStorage)
     if (!storage) return false
+    if (soloSnapshots.has(round) && soloSnapshots.get(round) !== storage.getItem(key)) return false
     if (round.stage === 'finished') storage.removeItem(key)
-    else storage.setItem(key, JSON.stringify({ course, round }))
+    else {
+      const snapshot = JSON.stringify({ course, round })
+      storage.setItem(key, snapshot)
+      soloSnapshots.set(round, snapshot)
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function discardSolo(saved, explicitStorage) {
+  try {
+    const storage = safeStorage(explicitStorage)
+    const snapshot = soloSnapshots.get(saved?.round)
+    if (!snapshot || !storage || storage.getItem(key) !== snapshot) return false
+    storage.removeItem(key)
     return true
   } catch {
     return false
@@ -344,7 +366,7 @@ export function savedRanked(courseId = null, { storage, now = Date.now(), player
       continue
     }
     // Keep fresh 0-shot ownership claims in storage without surfacing them as Clubhouse resume buttons.
-    if (!entry.shots.length) continue
+    if (!entry.shots.length || (!courseId && entry.hidden)) continue
     const replayed = replayRankedProgress(course, entry.winds, entry.shots)
     if (!replayed) {
       delete map[mapKey]
@@ -414,11 +436,22 @@ export function saveRanked(
     id: ranked.id,
     ticket: ranked.ticket,
     ...(owner ? { player: owner } : {}),
+    ...(existing?.ticket === ranked.ticket && existing.hidden && { hidden: true }),
     winds: ranked.winds,
     shots,
     ackedHoles,
     savedAt: now,
   }
+  return writeRankedMap(map, storage)
+}
+
+// If the server is unreachable or the player is signed out, the clubhouse
+// can still hide this ticket without losing the shots needed by the board.
+export function hideRanked({ id, ticket }, storage) {
+  const map = readRankedMap(storage)
+  const match = findEntryByTicket(map, id, ticket)
+  if (!match) return false
+  match.entry.hidden = true
   return writeRankedMap(map, storage)
 }
 

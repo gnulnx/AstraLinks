@@ -301,6 +301,21 @@ export function rankings(directory, clock = Date.now) {
   })
   const expired = (res) =>
     res.status(409).json({ error: 'Round expired. Reopen the board.', code: 'expired' })
+  router.post('/:id/discard', (req, res) => {
+    const { board, daily, player } = req
+    const ticket = req.body?.ticket
+    if (daily) return res.status(404).json({ error: 'Daily attempts cannot be discarded.' })
+    if (typeof ticket !== 'string' || !ticket) return res.status(400).json({ error: 'Missing round ticket.' })
+    const removed = query(`DELETE FROM rounds WHERE board=? AND player=?
+      AND json_extract(game,'$.ticket')=? AND NOT coalesce(json_extract(game,'$.done'),0)
+      AND json_extract(game,'$.result') IS NULL
+      AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?)`).run(
+      board, player.id, ticket, player.token,
+    )
+    if (!removed.changes)
+      return res.status(409).json({ error: 'That round is no longer active.', code: 'expired', name: player.name })
+    res.json({ id: board, ticket, name: player.name, discarded: true })
+  })
   router.post('/:id/hole', (req, res) => {
     const { board, daily, player } = req
     const { index, ticket, shots } = req.body || {}

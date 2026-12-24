@@ -389,6 +389,30 @@ export async function submitRankedFinish(
   return result
 }
 
+export async function discardRanked({ id, ticket, player }, { request = api, storage } = {}) {
+  if (!rankedCourses.has(id) || typeof ticket !== 'string' || !ticket) throw new Error('Invalid ranked round.')
+  const token = readPlayerToken(storage)
+  let name
+  try {
+    const result = await request(id + '/discard', { ticket })
+    if (result?.discarded !== true || result.id !== id || result.ticket !== ticket ||
+        typeof result.name !== 'string' || !result.name)
+      throw malformedError()
+    name = result.name
+  } catch (err) {
+    // A retry after a lost reply can find the ticket already gone. Only the
+    // same authenticated player can confirm that a stale local copy can go.
+    if (!(err instanceof ApiError && err.code === 'expired' && err.status === 409 && player && err.player))
+      throw err
+    name = err.player
+  }
+  if (readPlayerToken(storage) !== token)
+    throw new Error('The signed-in player changed. Reopen the leaderboard.')
+  if (player && name !== player) throw new Error('Sign in as ' + player + ' to discard this round.')
+  if (!clearRanked(id, { ticket, storage }))
+    throw new Error('Round ended, but this browser couldn’t remove the save. Try again.')
+}
+
 // Pure testable resume helper (B2, B5, H8): captures pre-request local save identity, validates
 // response schema, revalidates live storage ticket immediately before launch so a stale
 // successful resume can never overwrite a replacement round, and never deletes another player's
@@ -435,6 +459,8 @@ export async function executeRankedResume(
   const verifiedPlayer = (typeof game.name === 'string' && game.name) || expectedPlayer || null
   if (readPlayerToken(storage) !== preToken) return null
   const liveTicket = rankedSlotTicket(courseId, { storage, player: verifiedPlayer })
+  // Another tab may have discarded this ticket while Resume was in flight.
+  if (!liveTicket && Object.values(preSlots).includes(game.ticket)) return null
   // A replacement may have committed even though its response was lost. Only
   // supersede an unchanged slot for the player identified by the server.
   const superseded = liveTicket && liveTicket !== game.ticket
@@ -461,7 +487,7 @@ export async function executeRankedResume(
     player: verifiedPlayer || matchingLocal?.player || null,
     round: restored.round,
   }
-  if (superseded) {
+  if (superseded || !liveTicket) {
     const claim = claimRankedSlot(resumed, { storage, expectedTicket: liveTicket })
     if (claim.conflict) return null
     if (!claim.persisted) resumed.storageWarning = 'This browser could not save locally; completed holes still sync to the server.'
@@ -591,7 +617,7 @@ function render(board, course, intro) {
       : intro
         ? 'Start ranked round'
         : 'Play ranked'
-  $('rankDiscard').hidden = Boolean(daily || !board.resumable)
+  $('rankOptions').hidden = Boolean(daily || !board.resumable)
   $('rankDiscard').textContent = 'Start new round'
   $('backup').hidden = !board.name
   $('recover').hidden = Boolean(board.name)
@@ -599,7 +625,7 @@ function render(board, course, intro) {
   $('playerTools').hidden = false
 }
 
-export function rankings(menu, start, practice) {
+export function rankings(menu, start, practice, confirmDiscard) {
   const dialog = $('board')
   let id,
     date,
@@ -616,7 +642,7 @@ export function rankings(menu, start, practice) {
 
   function busy(flag) {
     for (const el of document.querySelectorAll(
-      '#boardCourses button, #rankStart, #rankDiscard, #playerTools button, #useCode',
+      '#boardCourses button, #rankEntry button, #playerTools button, #useCode',
     ))
       el.disabled = flag
   }
@@ -632,6 +658,7 @@ export function rankings(menu, start, practice) {
       : Math.min(course.holes.length - 1, activeRound.completedHoles ?? 0)
     return {
       label: formatHoleProgress(course, holeIdx),
+      hole: holeIdx,
       ticket: activeRound.ticket || local?.ticket || null,
       completedHoles: activeRound.completedHoles ?? 0,
       source: localMatches ? 'local' : 'server',
@@ -646,13 +673,9 @@ export function rankings(menu, start, practice) {
       : intro
         ? 'Start ranked round'
         : 'Play ranked'
-    $('rankDiscard').hidden = !info || id === 'daily'
+    $('rankOptions').hidden = !info || id === 'daily'
     $('rankDiscard').textContent = 'Start new round'
-    status.textContent =
-      message ||
-      (info
-        ? 'Active ranked round at ' + info.label + '. Resume or start a new round.'
-        : '')
+    status.textContent = message || (info ? 'Ranked round in progress · ' + info.label : '')
   }
 
   async function open(courseId, direct = false, selected = '', notice = '') {
@@ -673,7 +696,7 @@ export function rankings(menu, start, practice) {
     dialog.scrollTop = 0
     for (const btn of $('boardCourses').children)
       btn.setAttribute('aria-pressed', String(btn.value === id))
-    $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = $('rankDiscard').hidden = true
+    $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = $('rankOptions').hidden = true
     $('recoveryCode').value = ''
     $('boardTitle').textContent = intro ? official.get(id).name : id === 'daily' ? 'Daily Hole' : 'Leaderboard'
     $('boardDate').textContent = 'AstraLinks'
@@ -733,11 +756,7 @@ export function rankings(menu, start, practice) {
       if (pendingRec) {
         renderPendingRecoveryNotice(pendingRec.name)
       } else {
-        status.textContent =
-          notice ||
-          (resumableInfo
-            ? 'Active ranked round at ' + resumableInfo.label + '. Resume or start a new round.'
-            : '')
+        status.textContent = notice || (resumableInfo ? 'Ranked round in progress · ' + resumableInfo.label : '')
       }
       if (intro && data.name && !resumableInfo && !notice && !pendingRec && dialog.open) {
         await play(version, { resume: false })
@@ -861,6 +880,16 @@ export function rankings(menu, start, practice) {
       if (version === revision) busy(false)
     }
   }
+  $('rankAbandon').onclick = () => {
+    if (!resumableInfo?.ticket || id === 'daily') return
+    applyResumableUI(resumableInfo)
+    const { ticket, hole } = resumableInfo
+    confirmDiscard({ id, ticket, hole, player: playerName, course: official.get(id) }, () => {
+      if (intro) return dialog.close()
+      applyResumableUI(null, 'Round discarded.')
+      $('rankStart').focus()
+    })
+  }
   $('rankDiscard').onclick = async () => {
     if ($('rankDiscard').disabled || !resumableInfo) return
     if (!confirmingDiscard) {
@@ -974,12 +1003,7 @@ export function rankings(menu, start, practice) {
       if (version !== revision || id !== capturedCourseId) return
       if (err instanceof ApiError && err.code === 'active_round' && err.data?.activeRound) {
         const info = buildResumableInfo(capturedCourseId, err.data.activeRound, playerName)
-        applyResumableUI(
-          info,
-          'An active ranked round is already in progress (' +
-            info.label +
-            '). Resume it or confirm Start new round.',
-        )
+        applyResumableUI(info)
         return
       }
       if (resume && err instanceof ApiError && err.kind === 'expired') {
