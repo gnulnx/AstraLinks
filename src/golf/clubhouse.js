@@ -1,4 +1,6 @@
 import './clubhouse.css'
+import './ranked-picker.css'
+import './round-controls.css'
 import {
   tideline,
   tidelineBack,
@@ -15,6 +17,7 @@ import {
 import { survey } from './headland.js'
 import { holeArt } from './hole-art.js'
 import { drawMap } from './map.js'
+import { rankedPreview } from './ranked-preview.js'
 
 const $ = (id) => document.getElementById(id)
 const number = (n) => String(n).padStart(2, '0')
@@ -50,6 +53,7 @@ const tips = {
 }
 function routeCard(course) {
   const card = $('routeCard')
+  $('routeRegion').textContent = survey(course.holes[0])?.alpine ? 'CANADIAN ROCKIES' : 'MAINE'
   $('routeTitle').textContent = course.name
   const body = card.querySelector('tbody')
   const foot = card.querySelector('tfoot')
@@ -86,12 +90,13 @@ function routeCard(course) {
     count + (count === 1 ? ' hole' : ' holes') + ' open for play',
   )
   card.showModal()
-  card.scrollTop = 0
+  $('routeRows').scrollTop = 0
 }
 // A course owns one poster. Its playable routes keep their original IDs
 // for rankings, saved rounds, challenges and direct links.
 const links = {
   name: tideline.name,
+  region: 'Maine coast',
   art: '/art/stormbreak-cove.webp',
   routes: [{ id: 'tideline', label: 'Front 9', course: tideline, preview: holeArt }],
 }
@@ -129,6 +134,7 @@ function courseCard(source) {
 }
 const ridge = {
   name: timberfall.name,
+  region: 'Canadian Rockies',
   art: holeArt(timberfall.holes[8]),
   routes: [
     { id: 'timberfall', label: 'Front 9', course: timberfall, preview: holeArt },
@@ -153,6 +159,7 @@ const catalog = [links, ridge, courseCard({ id: 'stock', course: coastalNine })]
 
 export function clubhouse(library, onSelect, onRanked) {
   const chooser = $('chooser')
+  const poster = $('poster')
   const mode = $('courseMode')
   const ranked = new Option('Play ranked', 'playRanked')
   if (!$('rankings').hidden) mode.add(ranked)
@@ -163,34 +170,65 @@ export function clubhouse(library, onSelect, onRanked) {
     holeIndex,
     index,
     practice,
+    rankedView,
+    rankedRoute,
+    rankedFormat,
     active = 0
+  const cards = () => (rankedView ? catalog : entries)
   const current = () => selected.source ?? selected
   const selectedIndex = () => entries.findIndex((entry) => entry.routes.includes(selected))
   const preferred = (routes) => (routes.includes(selected) ? selected : routes[0])
-  function restore() {
+  function restore(returning = false) {
     const { course, art, preview, label } = selected,
       entry = entries[selectedIndex()],
       h = course.holes[holeIndex]
     const practiceNumber = h && holeNumber(course, holeIndex)
-    $('selectionMode').textContent = h
-      ? 'Practice   /   Hole ' + number(practiceNumber)
-      : label
-        ? 'Selected course   /   ' + label
-        : 'Selected course'
+    // A direct practice link still starts that hole. After playing it, put
+    // the full route back on the main menu and leave a replay on the card.
+    const replay = returning && h && !selected.practiceOnly
+    $('replayPractice').hidden = !replay
+    if (replay) $('replayPractice').setAttribute('aria-label', 'Replay hole ' + practiceNumber + ' · ' + h.name)
     $('selectionName').textContent = h ? h.name : entry.name
-    $('details').textContent = h
-      ? 'Par ' + h.par + '   •   ' + yards(h) + ' yd   •   ' + course.name
-      : stats(course)
     $('vista').style.backgroundImage = 'url("' + (h && preview ? preview(h) : (art ?? entry.art)) + '")'
     $('routing').hidden = !preview
-    $('playRanked').hidden = $('rankings').hidden || Boolean(h) || !rankedCourses.has(selected.id)
+    if (h) {
+      const hole = 'Hole ' + number(practiceNumber)
+      const details = 'Par ' + h.par + '   •   ' + yards(h) + ' yd'
+      $('selectionMode').textContent = replay
+        ? entry.name + (label ? '   /   ' + label : '')
+        : 'Practice   /   ' + hole
+      $('details').textContent = replay ? hole + '   •   ' + details : details + '   •   ' + course.name
+    } else {
+      $('selectionMode').textContent = label ? 'Selected course   /   ' + label : 'Selected course'
+      $('details').textContent = stats(course)
+    }
+    $('playRanked').hidden = $('rankings').hidden || !rankedCourses.has(selected.id)
     if (actions[active].hidden) highlight(0)
-    $('soloLabel').textContent = h
+    $('soloLabel').textContent = h && !replay
       ? h.layout === 'stormbreak'
         ? 'Play Stormbreak'
         : 'Practice solo'
       : 'Quick play'
-    onSelect(h ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
+    onSelect(h && !replay ? { name: course.name, practice: practiceNumber, holes: [h] } : course)
+  }
+  $('replayPractice').onclick = () => {
+    restore()
+    $('solo').click()
+  }
+  function returnToClubhouse(played) {
+    // Resumed games come from storage and can belong to a different
+    // route than the last poster the player visited.
+    if (played === selected.course) holeIndex = -1
+    else if (played) {
+      const saved = JSON.stringify(played)
+      const route = entries.flatMap((entry) => entry.routes)
+        .find(({ course }) => course.name === played.name && JSON.stringify(course) === saved)
+      if (route) {
+        selected = route
+        holeIndex = -1
+      }
+    }
+    restore(true)
   }
   function load(id, layout) {
     entries = [...catalog, ...library().map(courseCard)]
@@ -203,7 +241,7 @@ export function clubhouse(library, onSelect, onRanked) {
   function choose(route, i = -1) {
     selected = route
     holeIndex = i
-    chooser.close()
+    closePicker()
     $('message').textContent = ''
     restore()
     // Only an explicit choice starts play. Loading or restoring a round also calls restore().
@@ -214,51 +252,104 @@ export function clubhouse(library, onSelect, onRanked) {
     group.replaceChildren(
       ...routes.map((route) => {
         const button = document.createElement('button')
-        button.textContent = route.label ?? 'Play course ▸'
+        button.textContent = route.label ?? (rankedView ? '9 holes' : 'Play course ▸')
         button.value = route.id
-        if (practice) button.setAttribute('aria-pressed', String(route === active))
+        if (practice || rankedView) button.setAttribute('aria-pressed', String(route === active))
         else if (route === active) button.setAttribute('aria-current', 'true')
         button.onclick = () => select(route)
         return button
       }),
     )
   }
+  // Browsing is provisional. Only Tee off commits a route to the clubhouse.
+  function selectRanked(route) {
+    rankedRoute = route
+    if (route.label) rankedFormat = route.label
+    for (const btn of $('courseRoutes').children)
+      btn.setAttribute('aria-pressed', String(btn.value === route.id))
+    $('courseStats').textContent = stats(route.course)
+    $('rankedBenefit').textContent = route.combined
+      ? 'Counts toward all three leaderboards'
+      : 'Counts toward the ' + (route.label ?? route.course.name) + ' leaderboard'
+    $('rankedTeeOff').textContent = 'Tee off · ' + (route.combined ? '18 holes' : route.label ?? '9 holes')
+    rankedView.show(route, cards()[index].art)
+  }
+  function enterRanked() {
+    rankedView = rankedPreview(chooser, poster)
+    rankedFormat = selected.label
+    chooser.classList.add('ranked')
+    mode.hidden = true
+    $('chooseTitle').textContent = 'Play Ranked'
+    $('closeChoices').textContent = '‹ Back'
+    $('closeChoices').setAttribute('aria-label', 'Back to clubhouse')
+    $('courseArrows').prepend($('previous'))
+    $('courseArrows').append($('next'))
+    $('courseStats').setAttribute('aria-live', 'polite')
+    showCourse(0)
+    poster.focus()
+  }
+  function leaveRanked() {
+    if (!rankedView) return
+    rankedView.dispose()
+    rankedView = null
+    chooser.classList.remove('ranked')
+    $('closeChoices').textContent = '×'
+    $('closeChoices').setAttribute('aria-label', 'Close menu')
+    poster.before($('previous'))
+    poster.after($('next'))
+    $('courseStats').removeAttribute('aria-live')
+  }
+  function closePicker() {
+    chooser.close()
+    leaveRanked()
+  }
   function showCourse(step) {
-    const { name, art, routes } = entries[index]
+    const { name, art, routes, region } = cards()[index]
     const playable = routes.filter((route) => !route.practiceOnly)
-    const active = preferred(playable)
     ranked.disabled = !playable.every((route) => rankedCourses.has(route.id))
-    if (ranked.disabled && mode.value === ranked.value) mode.value = 'solo'
-    $('poster').style.backgroundImage = 'url("' + art + '")'
-    $('coursePosition').textContent = 'Course  ' + number(index + 1) + ' / ' + number(entries.length)
+    const position = number(index + 1) + ' / ' + number(cards().length)
+    $('coursePosition').textContent = rankedView ? position : 'Course  ' + position
     $('courseTitle').textContent = name
-    $('courseStats').textContent = stats((playable.find((route) => route.combined) ?? active).course)
-    routeButtons($('courseRoutes'), playable, active, choose)
+    if (rankedView) {
+      const active = playable.find((route) => route.label === rankedFormat) ?? playable[0]
+      $('rankedRegion').textContent = region ?? 'Coastal course'
+      routeButtons($('courseRoutes'), playable, active, selectRanked)
+      selectRanked(active)
+    } else {
+      const active = preferred(playable)
+      poster.style.backgroundImage = 'url("' + art + '")'
+      $('courseStats').textContent = stats((playable.find((route) => route.combined) ?? active).course)
+      routeButtons($('courseRoutes'), playable, active, choose)
+    }
     $('courseDots').replaceChildren(
-      ...entries.map(({ name, art }, i) => {
+      ...cards().map(({ name, art }, i) => {
         const btn = document.createElement('button')
         btn.setAttribute('aria-label', name)
         btn.setAttribute('aria-current', String(i === index))
-        const thumb = document.createElement('img'),
-          label = document.createElement('span')
-        thumb.src = art
-        thumb.alt = ''
-        label.textContent = name
-        btn.append(thumb, label)
+        if (rankedView) btn.textContent = name
+        else {
+          const thumb = document.createElement('img'),
+            label = document.createElement('span')
+          thumb.src = art
+          thumb.alt = ''
+          label.textContent = name
+          btn.append(thumb, label)
+        }
         btn.onclick = () => {
           const delta = i - index
           index = i
           showCourse(delta)
-          $('poster').focus()
+          poster.focus()
         }
         return btn
       }),
     )
+    if (rankedView) return
     const rail = $('courseDots'),
       thumb = rail.children[index]
     rail.scrollLeft = thumb.offsetLeft - rail.offsetLeft - (rail.clientWidth - thumb.offsetWidth) / 2
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
-      $('poster').animate(
+      poster.animate(
         [
           { opacity: 0.6, transform: 'translateX(' + Math.sign(step) * 4 + '%) scale(.98)' },
           { opacity: 1, transform: 'scale(1)' },
@@ -306,11 +397,13 @@ export function clubhouse(library, onSelect, onRanked) {
     )
   }
   function cycle(step) {
-    index = (index + step + entries.length) % entries.length
+    const count = cards().length
+    index = (index + step + count) % count
     if (practice) showHoles()
     else showCourse(step)
   }
   function open(isPractice, initialMode = 'solo') {
+    leaveRanked()
     practice = isPractice
     mode.value = initialMode
     $('openLab').hidden = !practice
@@ -321,37 +414,47 @@ export function clubhouse(library, onSelect, onRanked) {
     $('practiceRoutes').hidden = true
     $('practiceCourse').hidden = $('choices').hidden = !practice
     if (!chooser.open) chooser.showModal()
+    if (mode.value === ranked.value) return enterRanked()
     cycle(0)
     const tile = $('choices').children[Math.max(holeIndex, 0)]
-    ;(practice ? tile : $('poster')).focus()
+    ;(practice ? tile : poster).focus()
   }
   $('routing').onclick = () => routeCard(selected.course)
   $('courses').onclick = () => open(false)
   $('playRanked').onclick = () => open(false, ranked.value)
   $('practice').onclick = () => open(true)
-  $('closeChoices').onclick = () => chooser.close()
+  mode.onchange = () => {
+    if (mode.value === ranked.value) enterRanked()
+  }
+  $('rankedTeeOff').onclick = () => {
+    if (rankedView && chooser.open) choose(rankedRoute)
+  }
+  $('closeChoices').onclick = closePicker
+  chooser.onclose = () => {
+    if (!chooser.open) leaveRanked()
+  }
   $('previous').onclick = $('prevCourse').onclick = () => cycle(-1)
   $('next').onclick = $('nextCourse').onclick = () => cycle(1)
   let swipe
-  $('poster').onpointerdown = (e) => {
-    if (e.target.closest('button')) return
+  poster.onpointerdown = (e) => {
+    if (!e.isPrimary || e.button !== 0 || e.target.closest('button')) return
     swipe = e.clientX
-    $('poster').setPointerCapture(e.pointerId)
+    poster.setPointerCapture(e.pointerId)
   }
-  $('poster').onpointerup = (e) => {
-    if ($('poster').hasPointerCapture(e.pointerId) && Math.abs(e.clientX - swipe) > 42)
+  poster.onpointerup = (e) => {
+    if (e.isPrimary && poster.hasPointerCapture(e.pointerId) && Math.abs(e.clientX - swipe) > 42)
       cycle(e.clientX < swipe ? 1 : -1)
   }
-  $('poster').onclick = (e) => {
-    if (!e.target.closest('button') && Math.abs(e.clientX - swipe) <= 42)
+  poster.onclick = (e) => {
+    if (!rankedView && !e.target.closest('button') && Math.abs(e.clientX - swipe) <= 42)
       $('courseRoutes').querySelector('[aria-current]').click()
   }
   chooser.onkeydown = (e) => {
     if (e.target === mode) return
-    if (e.target === $('poster') && ['Enter', ' '].includes(e.key)) {
+    if (e.target === poster && ['Enter', ' '].includes(e.key)) {
       e.stopPropagation()
       e.preventDefault()
-      $('courseRoutes').querySelector('[aria-current]').click()
+      if (!rankedView) $('courseRoutes').querySelector('[aria-current]').click()
       return
     }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
@@ -362,10 +465,14 @@ export function clubhouse(library, onSelect, onRanked) {
     if (group && dx) {
       const buttons = Array.from(group.children)
       buttons[(buttons.indexOf(e.target) + dx + buttons.length) % buttons.length].focus()
+    } else if (rankedView && group && e.key === 'ArrowDown') {
+      $('rankedTeeOff').focus()
+    } else if (rankedView && e.target === $('rankedTeeOff') && e.key === 'ArrowUp') {
+      $('courseRoutes').querySelector('[aria-pressed=true]').focus()
     } else if (!practice && e.key === 'ArrowDown') {
-      $('courseRoutes').querySelector('[aria-current]').focus()
+      $('courseRoutes').querySelector('[aria-current], [aria-pressed=true]').focus()
     } else if (!practice && e.key === 'ArrowUp') {
-      $('poster').focus()
+      poster.focus()
     } else if (practice && group && e.key === 'ArrowDown') {
       tiles[0].focus()
     } else if (practice && i >= 0) {
@@ -379,7 +486,7 @@ export function clubhouse(library, onSelect, onRanked) {
       tiles[(i + delta + tiles.length) % tiles.length].focus()
     } else if (dx) {
       cycle(dx)
-      if (!practice) $('poster').focus()
+      if (!practice) poster.focus()
     }
     e.preventDefault()
   }
@@ -412,5 +519,5 @@ export function clubhouse(library, onSelect, onRanked) {
       actions[active].click()
     }
   })
-  return { load, restore, current }
+  return { load, restore: returnToClubhouse, current }
 }

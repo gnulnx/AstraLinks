@@ -605,7 +605,7 @@ test('Putting surfaces stay clear of drawn sand and water, including the outflow
     }
 })
 
-test('ranked Timberfall finish populates both physical nines without posting a nine-hole round', async (t) => {
+test('ranked Timberfall posts each verified nine independently of the full-round best', async (t) => {
   // The host draws a heading and speed per hole. Both draws at 0.25 give the fixture wind.
   t.mock.method(Math, 'random', () => 0.25)
   const dataDir = mkdtempSync(join(tmpdir(), 'ridge-boards-'))
@@ -627,29 +627,49 @@ test('ranked Timberfall finish populates both physical nines without posting a n
   const { token } = await api('players', { name: 'Larch' })
   const { ticket, winds } = await api('timberfull/start', {}, token)
   assert.deepEqual(winds, holes.map(() => wind))
-  const round = newRound(timberfallFull, 1, wind)
-  const shots = []
-  for (const h of holes) {
-    round.wind = wind
-    for (const line of lines[h.layout][1]) {
-      const input = stroke(h, round.players[0].ball, line)
-      shots.push(input)
-      assert.ok(takeShot(timberfallFull, round, input))
+  function play(select) {
+    const round = newRound(timberfallFull, 1, wind)
+    const shots = []
+    for (const h of holes) {
+      round.wind = wind
+      for (const line of lines[h.layout][select(h)]) {
+        const input = stroke(h, round.players[0].ball, line)
+        shots.push(input)
+        assert.ok(takeShot(timberfallFull, round, input))
+      }
+      assert.ok(nextHole(timberfallFull, round))
     }
-    assert.ok(nextHole(timberfallFull, round))
+    return { shots, scores: round.players[0].scores }
   }
-  const score = 48
-  const result = await api('timberfull/finish', { ticket, shots, score }, token)
-  assert.equal(result.score, score)
-  assert.equal((await api('timberfull')).rows[0].score, score)
-  for (const id of ['timberfall', 'timberback', 'full']) assert.deepEqual((await api(id)).rows, [])
+  const { shots, scores } = play(() => 1)
+  const result = await api('timberfull/finish', { ticket, shots, score: 48 }, token)
+  assert.equal(result.score, 48)
+  assert.deepEqual(result.splits, {
+    front: { id: 'timberfall', strokes: 25, score: 25, rank: 1, improved: true },
+    back: { id: 'timberback', strokes: 23, score: 23, rank: 1, improved: true },
+  })
+  for (const id of ['tideline', 'back', 'full']) assert.deepEqual((await api(id)).rows, [])
   for (const i of [0, 5, 8, 9, 12, 17]) {
     const nine = i < 9 ? 'timberfall' : 'timberback'
     const full = await api('timberfull/hole?index=' + i)
-    assert.equal(full.rows[0].score, round.players[0].scores[i])
+    assert.equal(full.rows[0].score, scores[i])
     assert.deepEqual((await api(nine + '/hole?index=' + (i % 9))).rows, full.rows)
     assert.deepEqual((await api('full/hole?index=' + i)).rows, [])
   }
+
+  // Taking the shorter line on the Moraine improves the front by one, but
+  // losing two strokes on the back must not synthesize a 24 + 23 full round.
+  const next = await api('timberfull/start', {}, token)
+  const second = play((h) => ['moraine', 'cloudbreak', 'homeward'].includes(h.layout) ? 0 : 1)
+  const receipt = await api('timberfull/finish', { ticket: next.ticket, shots: second.shots, score: 49 }, token)
+  assert.equal(receipt.score, 48)
+  assert.equal(receipt.improved, false)
+  assert.deepEqual(receipt.splits, {
+    front: { id: 'timberfall', strokes: 24, score: 24, rank: 1, improved: true },
+    back: { id: 'timberback', strokes: 25, score: 23, rank: 1, improved: false },
+  })
+  for (const [id, score] of [['timberfall', 24], ['timberback', 23], ['timberfull', 48]])
+    assert.deepEqual((await api(id)).rows, [{ name: 'Larch', rank: 1, score }])
 })
 
 test('opening drive, bailouts and exposed carries allow small aim and power errors', () => {

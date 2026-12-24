@@ -1,0 +1,193 @@
+/* Keep the close control available while players read an 18-hole route. */
+#routeCard[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#routeCard form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+#routeCard form h2 {
+  margin: 5px 0 0;
+  font-size: clamp(23px, 4vw, 38px);
+}
+#routeCard form button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin: 0;
+  font-size: 28px;
+}
+#routeRows {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#routeRows thead {
+  position: sticky;
+  top: 0;
+}
+#routeRows:focus-visible {
+  outline: 2px solid #9b5d00;
+  outline-offset: 2px;
+}
+
+/* The practice replay shares the existing card with the course and saves. */
+#selection:has(#replayPractice:not([hidden])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+  align-items: center;
+}
+#selection:has(#replayPractice:not([hidden])) :is(#selectionMode, .saved-round) {
+  grid-column: 1 / -1;
+}
+#selection:has(#replayPractice:not([hidden])) #selectionName {
+  max-width: none;
+}
+#selection:has(#replayPractice:not([hidden])) #routing,
+#replayPractice {
+  grid-column: 2;
+  position: static;
+  width: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 8px;
+  font: 700 15px/1 'Barlow Condensed', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+#replayPractice {
+  grid-row: 2;
+  background: #14514c;
+  border: 1px solid var(--honey);
+  color: var(--milk);
+}
+#replayPractice:hover {
+  background: var(--honey);
+  color: var(--night);
+}
+#selection:has(#replayPractice:not([hidden])) #routing {
+  grid-row: 3;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+}
+#selection:has(#replayPractice:not([hidden])) #routing::after {
+  display: none;
+}
+#selection:has(#replayPractice:not([hidden])) #details {
+  letter-spacing: .01em;
+  margin-top: 0;
+  text-wrap: balance;
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  #lobby:has(#replayPractice:not([hidden]) ~ #soloSave:not([hidden]) + #rankedSave:not([hidden])) {
+    padding-block: 53px 8px;
+    gap: 8px;
+    & .title-side { gap: 3svh; }
+    & .logotype { font-size: min(11vw, 4.6svh); }
+    & #selectionName { font-size: 21px; }
+    & #selection { padding-block: 5px; }
+    & .saved-round { margin-top: 4px; }
+  }
+}
+/* Local builds have two extra menu actions. Keep them and both resume
+   controls reachable even on short screens, in the same keyboard order. */
+@media (max-width: 760px) and (max-height: 720px) and (orientation: portrait) {
+  #lobby:has(#replayPractice:not([hidden]) ~ .saved-round:not([hidden])) .arcade-list:has(#builder) {
+    width: 88vw;
+    margin: 0;
+    grid-auto-flow: column;
+    grid-template-rows: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+    & button {
+      padding: 0 7px;
+      gap: 6px;
+      height: max(40px, 7svh);
+      font-size: clamp(14px, 4.4vw, 19px);
+    }
+    & button::after, & button::before { display: none; }
+    & .lit { translate: none; }
+  }
+}
+@media (max-width: 640px) {
+  #selection:has(#replayPractice:not([hidden])) #routing, #replayPractice {
+    padding: 4px 5px;
+    font-size: 14px;
+  }
+  #selection:has(#replayPractice:not([hidden])) #routing svg { width: 14px; }
+}
+@media (max-width: 640px) and (orientation: landscape) {
+  #selection:has(#replayPractice:not([hidden])) {
+    width: 49vw;
+    padding: 7px 10px;
+    & #selectionName { font-size: 20px; }
+    & #details { font-size: 9px; }
+  }
+}
+@media (min-width: 530px) and (max-height: 380px) and (orientation: landscape) {
+  #lobby:has(#replayPractice:not([hidden])) .title-side:has(#builder) .logotype {
+    font-size: 6.5svh;
+    margin-bottom: 1svh;
+  }
+}
+
+.swing-steps {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  counter-reset: swing;
+  display: grid;
+  gap: 10px;
+}
+.swing-steps li {
+  position: relative;
+  padding-left: 40px;
+  min-height: 30px;
+}
+.swing-steps li::before {
+  counter-increment: swing;
+  content: counter(swing);
+  position: absolute;
+  left: 0;
+  width: 30px;
+  line-height: 30px;
+  text-align: center;
+  font-family: var(--mono);
+  font-weight: bold;
+  background: #093636;
+  color: #fff8db;
+  border-radius: 50%;
+}
+.swing-steps li:nth-child(2)::before { background: #ffcc57; color: #093636; }
+.swing-steps li:nth-child(3)::before { background: #8ae2ad; color: #093636; }
+.swing-steps strong {
+  display: block;
+  font: italic 800 20px/1.1 'Barlow Condensed', sans-serif;
+  text-transform: uppercase;
+}
+@media (pointer: coarse) {
+  #game #flyover kbd, .keyboard-help { display: none; }
+}
+@media (max-height: 480px) {
+  .swing-steps li { font-size: 16px; }
+  .swing-steps strong { display: inline; margin-right: 4px; }
+}
+
+.club-dialog:has(.quick-play-warning) #modalActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.club-dialog:has(.quick-play-warning) #modalActions .primary {
+  grid-column: 1 / -1;
+}
+.club-dialog:has(.quick-play-warning) #modalActions button {
+  min-height: 44px;
+  padding-inline: 6px;
+}

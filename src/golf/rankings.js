@@ -1,6 +1,8 @@
 import { dailyHole } from './daily.js'
 import { routeFor } from './highlights.js'
 import { rankedCourses, holeNumber } from './course.js'
+import { splitBoards } from './competition.js'
+import { rankedCard } from './ranked-card.js'
 import {
   safeStorage,
   savedRanked,
@@ -11,12 +13,25 @@ import {
   rankedSlotTickets,
   replayRankedProgress,
   reconcileRankedResume,
-  extractCompletedHoles,
   formatHoleProgress,
 } from './progress.js'
 
 const $ = (id) => document.getElementById(id)
 const official = new Map([['daily', dailyHole().course], ...rankedCourses])
+const venues = [
+  { id: 'daily', label: 'Daily Hole' },
+  { id: 'tideline', label: 'Tideline', full: 'full' },
+  { id: 'timberfall', label: 'Timberfall', full: 'timberfull' },
+  { id: 'stock', label: 'Coastal Nine' },
+]
+const formats = new Map()
+for (const { id, full } of venues) {
+  if (!full || !official.has(full)) continue
+  const { front, back } = splitBoards(full)
+  formats.set(front, { venue: id, label: 'Front 9' })
+  formats.set(back, { venue: id, label: 'Back 9' })
+  formats.set(full, { venue: id, label: 'All 18' })
+}
 const key = 'astralinks.player'
 let diagnostics = null
 // H11: Retain usable in-memory credential when localStorage persistence fails,
@@ -130,6 +145,7 @@ export function isValidStartGame(
   // H8: An explicit replacement MUST return a brand-new ticket, never the discarded ticket.
   if (discardTicket && game.ticket === discardTicket) return false
   if (expectedCourseId && game.id !== expectedCourseId) return false
+  if (game.splits && (!resume || !game.shots?.length || !splitBoards(game.id))) return false
   // H8: A fresh start or replacement (!resume) MUST have zero pre-existing progress.
   if (!resume) {
     if ((game.completedHoles ?? 0) !== 0) return false
@@ -156,6 +172,7 @@ export function isValidStartGame(
     if (game.shots.length > 0) {
       const replayed = replayRankedProgress(course, game.winds, game.shots)
       if (!replayed || replayed.completedHoleShots.length !== expectedCompleted) return false
+      if (game.splits && !validSplits(game.id, game.splits, replayed.round.players[0].scores, false)) return false
     } else if (expectedCompleted !== 0) {
       return false
     }
@@ -201,9 +218,30 @@ export function isValidFinishResult(result, { course = null, submittedScore = nu
     return false
   }
   if (expectedPlayer && result.name !== expectedPlayer) return false
+  if (result.improved != null && typeof result.improved !== 'boolean') return false
+  if (result.improved && Number.isInteger(submittedScore) && result.score !== submittedScore) return false
   const minScore = course ? course.holes.length : 1
   const maxScore = Number.isInteger(submittedScore) ? submittedScore : course ? course.holes.length * 12 : 216
   return result.score >= minScore && result.score <= maxScore
+}
+
+// Ranks refer to the player's best, which can be lower than today's score.
+// Verify the split against replayed strokes, including penalties and pickups.
+function validSplits(id, splits, scores, finished) {
+  const boards = splitBoards(id)
+  if (!boards) return !splits
+  if (!scores || (!finished && splits?.back)) return false
+  return (finished ? ['front', 'back'] : ['front']).every((side) => {
+    const start = side === 'front' ? 0 : 9
+    const nine = scores.slice(start, start + 9)
+    const best = splits?.[side]
+    return nine.length === 9 &&
+      best?.id === boards[side] &&
+      best.strokes === nine.reduce((a, b) => a + b, 0) &&
+      Number.isInteger(best.score) && best.score >= 9 && best.score <= best.strokes &&
+      Number.isInteger(best.rank) && best.rank > 0 &&
+      typeof best.improved === 'boolean' && (!best.improved || best.score === best.strokes)
+  })
 }
 
 export function isValidAuthResponse(data) {
@@ -221,6 +259,8 @@ export function isValidAuthResponse(data) {
 // with a verified matching player identity AND unchanged session token authorizes clearing.
 export function pruneStaleBoardSave(courseId, boardData, preLocalSave, { storage, preToken = undefined } = {}) {
   if (!preLocalSave || !boardData || boardData.activeRound !== null) return false
+  // A lost finish reply looks exactly like a board with no active round.
+  if (preLocalSave.stage === 'finished') return false
   if (preToken !== undefined && readPlayerToken(storage) !== preToken) return false
   if (typeof boardData.name !== 'string' || !boardData.name) return false
   if (preLocalSave.player && preLocalSave.player !== boardData.name) return false
@@ -322,7 +362,11 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
     let lastBoard = null
     while (true) {
       if (game._finished || game.ticket !== ticket || !isCurrent()) break
-      const completed = extractCompletedHoles(course, game.winds, game.shots)
+      const replay = replayRankedProgress(course, game.winds, game.shots)
+      // The last swing sends one complete transcript to /finish. That request
+      // also verifies any holes still waiting in this queue.
+      if (!replay || replay.round.stage === 'finished') break
+      const completed = replay.completedHoleShots
       const acked = Number.isInteger(game.ackedHoles) ? game.ackedHoles : 0
       if (acked >= completed.length) break
       const index = acked
@@ -339,6 +383,11 @@ export function syncRankedCheckpoints(course, game, { request = api, storage, is
         })
       ) {
         throw malformedError('Unexpected checkpoint response. Your local progress is kept — please retry.')
+      }
+      if (splitBoards(courseId) && data.checkpoint.completedHoles >= 9) {
+        if (!validSplits(courseId, data.splits, replay.round.players[0].scores, false))
+          throw malformedError('Front 9 result unconfirmed. Retry to check your score.')
+        game.splits = data.splits
       }
       lastBoard = data
       const nextAcked = Math.min(course.holes.length, Math.max(acked + 1, data.checkpoint.completedHoles))
@@ -367,25 +416,37 @@ export async function submitRankedFinish(
 ) {
   const ticket = game.ticket
   const courseId = game.id
+  const token = readPlayerToken(storage)
   if (game._syncing) {
     await game._syncing.catch(() => {})
   }
-  const result = await request(courseId + '/finish', {
-    ticket,
-    shots: game.shots,
-    score,
-  })
+  if (game.ticket !== ticket || readPlayerToken(storage) !== token)
+    throw new Error('The round or signed-in player changed. Return to the clubhouse to confirm your score.')
+  let result
+  try {
+    result = await request(courseId + '/finish', { ticket, shots: game.shots, score })
+  } catch (err) {
+    // Only an authenticated, definitive expiry for the owner can retire an
+    // unconfirmed card. Never erase a card on a timeout or a player switch.
+    if (err instanceof ApiError && err.status === 409 && err.code === 'expired' &&
+        game.player && err.player === game.player && readPlayerToken(storage) === token && isCurrent())
+      clearRanked(courseId, { ticket, storage })
+    throw err
+  }
+  const legacy = result?.legacyTotalOnly === true && !result.splits && splitBoards(courseId)
+  const scores = splitBoards(courseId) && replayRankedProgress(course, game.winds, game.shots)?.round.players[0].scores
   if (
     !isValidFinishResult(result, {
       course,
       submittedScore: score,
       expectedPlayer: game.player || null,
-    })
+    }) ||
+    (!legacy && !validSplits(courseId, result.splits, scores, true))
   ) {
     throw malformedError('Unexpected finish response. Your local progress is kept — tap Retry to confirm.')
   }
   game._finished = true
-  if (isCurrent()) clearRanked(courseId, { ticket, storage })
+  if (isCurrent() && readPlayerToken(storage) === token) clearRanked(courseId, { ticket, storage })
   return result
 }
 
@@ -423,6 +484,7 @@ export async function executeRankedResume(
     request = api,
     storage,
     expectedPlayer = null,
+    activeTicket = null,
     isCurrent = () => true,
   } = {},
 ) {
@@ -432,6 +494,15 @@ export async function executeRankedResume(
   const preSlots = rankedSlotTickets(courseId, { storage })
   const preLocal = savedRanked(courseId, { storage, player: expectedPlayer })
   const preTicket = preLocal?.ticket || null
+  if (preLocal?.stage === 'finished' && (!activeTicket || activeTicket === preTicket)) {
+    // A successful finish ends the active ticket, so /start would return
+    // "expired" after a dropped acknowledgement. Re-submit the *same* shots
+    // with /finish instead. Only the authenticated owner can confirm them.
+    const replay = replayRankedProgress(route, preLocal.winds, preLocal.shots)
+    if (!isCurrent() || !replay || rankedSlotTicket(courseId, { storage, player: preLocal.player }) !== preTicket)
+      return null
+    return { course: route, game: { ...preLocal, round: replay.round }, source: 'local' }
+  }
   let game
   try {
     game = await request(courseId + '/start', { resume: true })
@@ -642,16 +713,20 @@ export function rankings(menu, start, practice, confirmDiscard) {
 
   function busy(flag) {
     for (const el of document.querySelectorAll(
-      '#boardCourses button, #rankEntry button, #playerTools button, #useCode',
+      '#boardCourses button, #boardFormats button, #rankEntry button, #playerTools button, #useCode',
     ))
       el.disabled = flag
+    picker.disabled = flag
   }
 
   function buildResumableInfo(courseId, activeRound, name) {
-    if (courseId === 'daily' || !activeRound) return null
+    if (courseId === 'daily') return null
     const course = official.get(courseId)
     if (!course) return null
     const local = savedRanked(courseId, { player: name })
+    if (local?.stage === 'finished' && (!activeRound || activeRound.ticket === local.ticket))
+      return { finished: true, ticket: local.ticket, hole: local.hole, label: 'Score awaiting confirmation' }
+    if (!activeRound) return null
     const localMatches = Boolean(local && (!activeRound.ticket || local.ticket === activeRound.ticket))
     const holeIdx = localMatches
       ? local.hole
@@ -665,17 +740,22 @@ export function rankings(menu, start, practice, confirmDiscard) {
     }
   }
 
+  function roundStatus(info) {
+    if (!info) return ''
+    return info.finished ? info.label : 'Saved · ' + info.label
+  }
+
   function applyResumableUI(info, message = '') {
     resumableInfo = info
     confirmingDiscard = false
     $('rankStart').textContent = info
-      ? 'Resume ranked round'
+      ? info.finished ? 'Confirm score' : 'Resume ranked round'
       : intro
         ? 'Start ranked round'
         : 'Play ranked'
-    $('rankOptions').hidden = !info || id === 'daily'
+    $('rankOptions').hidden = !info || info.finished || id === 'daily'
     $('rankDiscard').textContent = 'Start new round'
-    status.textContent = message || (info ? 'Ranked round in progress · ' + info.label : '')
+    status.textContent = message || roundStatus(info)
   }
 
   async function open(courseId, direct = false, selected = '', notice = '') {
@@ -687,14 +767,25 @@ export function rankings(menu, start, practice, confirmDiscard) {
     id = official.has(courseId) ? courseId : 'tideline'
     const route = official.get(id)
     picker.hidden = intro || id === 'daily'
-    picker.replaceChildren(new Option('Full course standings', ''))
+    picker.replaceChildren(new Option('Round standings', ''))
     route.holes.forEach((h, i) => picker.add(new Option('Hole ' + holeNumber(route, i) + ' · ' + h.name, i)))
     picker.value = selected
     dialog.dataset.course = id
     dialog.classList.toggle('rank-intro', intro)
     dialog.classList.remove('restoring')
     dialog.scrollTop = 0
+    const venue = formats.get(id)?.venue || id
     for (const btn of $('boardCourses').children)
+      btn.setAttribute('aria-pressed', String(btn.value === venue))
+    const formatsRow = $('boardFormats')
+    formatsRow.hidden = !formats.has(id)
+    if (formatsRow.dataset.venue !== venue) {
+      formatsRow.dataset.venue = venue
+      formatsRow.replaceChildren()
+      for (const [value, format] of formats)
+        if (format.venue === venue) addTab(formatsRow, value, format.label)
+    }
+    for (const btn of formatsRow.children)
       btn.setAttribute('aria-pressed', String(btn.value === id))
     $('rankEntry').hidden = $('playerTools').hidden = $('recovery').hidden = $('rankOptions').hidden = true
     $('recoveryCode').value = ''
@@ -730,21 +821,19 @@ export function rankings(menu, start, practice, confirmDiscard) {
       playerName = data.name || null
       needsNickname = !data.name
       if (capturedCourseId !== 'daily' && data.name) {
-        if (data.activeRound) {
-          resumableInfo = buildResumableInfo(capturedCourseId, data.activeRound, data.name)
-        } else if (selected === '' && data.activeRound === null) {
+        if (selected === '' && data.activeRound === null) {
           // H8 & B5: ONLY strict activeRound === null with matching player & unchanged token prunes.
           pruneStaleBoardSave(capturedCourseId, data, preLocalSave, { preToken })
-          resumableInfo = null
-        } else if (selected === '') {
-          resumableInfo = null
         }
+        if (data.activeRound !== undefined || selected === '')
+          resumableInfo = buildResumableInfo(capturedCourseId, data.activeRound, data.name)
       } else {
         resumableInfo = null
       }
       const hole = route.holes[selected]
       if (hole && data.personal && !data.rows.some((row) => row.name === data.name)) data.rows.push(data.personal)
       render({ ...data, resumable: Boolean(resumableInfo) }, hole ? { holes: [hole] } : route, intro)
+      if (resumableInfo?.finished) applyResumableUI(resumableInfo)
       if (hole && !resumableInfo) {
         $('boardInfo').textContent = 'Par ' + hole.par + '  /  Top 5  /  Best score per player'
         $('rankStart').textContent = 'Play ranked round'
@@ -756,7 +845,7 @@ export function rankings(menu, start, practice, confirmDiscard) {
       if (pendingRec) {
         renderPendingRecoveryNotice(pendingRec.name)
       } else {
-        status.textContent = notice || (resumableInfo ? 'Ranked round in progress · ' + resumableInfo.label : '')
+        status.textContent = notice || roundStatus(resumableInfo)
       }
       if (intro && data.name && !resumableInfo && !notice && !pendingRec && dialog.open) {
         await play(version, { resume: false })
@@ -766,17 +855,14 @@ export function rankings(menu, start, practice, confirmDiscard) {
     }
   }
 
-  const tabs = {
-    tideline: 'Tideline Front', back: 'Tideline Back', full: 'Tideline 18',
-    timberfall: 'Timberfall Front', timberback: 'Timberfall Back', timberfull: 'Timberfall 18',
-  }
-  for (const [value, course] of official) {
+  function addTab(parent, value, label) {
     const btn = document.createElement('button')
     btn.value = value
-    btn.textContent = (official.has('full') && tabs[value]) || course.name
+    btn.textContent = label
     btn.onclick = () => open(value)
-    $('boardCourses').append(btn)
+    parent.append(btn)
   }
+  for (const venue of venues) addTab($('boardCourses'), venue.id, venue.label)
   $('daily').onclick = () => open('daily')
   $('dailyPractice').onclick = () => {
     dialog.close()
@@ -896,7 +982,7 @@ export function rankings(menu, start, practice, confirmDiscard) {
       confirmingDiscard = true
       $('rankDiscard').textContent = 'Confirm discard & start new'
       status.textContent =
-        'Starting a new round replaces your unfinished ranked round (posted hole scores stay on the board). Click again to confirm or Resume to keep playing.'
+        'Replace this round? Posted scores stay on the leaderboard. Confirm to start over or resume to keep playing.'
       return
     }
     const discardTicket = resumableInfo.ticket
@@ -948,7 +1034,9 @@ export function rankings(menu, start, practice, confirmDiscard) {
       const route = official.get(capturedCourseId)
       if (resume && capturedCourseId !== 'daily') {
         const isCurrent = () => version === revision && id === capturedCourseId && dialog.open
-        const result = await executeRankedResume(capturedCourseId, { expectedPlayer: capturedPlayer, isCurrent })
+        const result = await executeRankedResume(capturedCourseId, {
+          expectedPlayer: capturedPlayer, activeTicket: resumableInfo?.ticket, isCurrent,
+        })
         if (!isCurrent()) return
         if (!result) {
           status.textContent = 'Round changed. Reopen the leaderboard to resume.'
@@ -1031,9 +1119,9 @@ export function rankings(menu, start, practice, confirmDiscard) {
     }
   }
 
-  open.resume = async (courseId, isCurrent = () => true) => {
-    const result = await executeRankedResume(courseId, {
-      expectedPlayer: playerName,
+  open.resume = async (saved, isCurrent = () => true) => {
+    const result = await executeRankedResume(saved.id, {
+      expectedPlayer: saved.player || playerName,
       isCurrent,
     })
     if (!result || !isCurrent()) return false
@@ -1044,33 +1132,39 @@ export function rankings(menu, start, practice, confirmDiscard) {
   return open
 }
 
-export function postScore(wrap, game, round) {
-  const note = document.createElement('p')
-  note.className = 'posted'
-  wrap.append(note)
+// Start during the last ball flight. The scorecard later observes the same
+// request (including failures), so re-rendering cannot submit another score.
+export function finishRanked(game, round) {
+  if (game._finishAttempt) return game._finishAttempt
   const score = round.players[0].scores.reduce((a, b) => a + b, 0)
-  const ticket = game.ticket
-  const courseId = game.id
-  const course = official.get(courseId)
+  game._finishAttempt = submitRankedFinish(official.get(game.id), game, score)
+  return game._finishAttempt
+}
+
+export function postScore(wrap, game, round, openBoard) {
+  const card = rankedCard(wrap)
+  const score = round.players[0].scores.reduce((a, b) => a + b, 0)
   async function submit() {
-    note.textContent = 'Checking your score…'
+    card.pending('Checking your score…')
     try {
-      const result = await submitRankedFinish(course, game, score)
-      note.textContent =
-        (result.improved ? 'Personal best!  ' : '') +
-        result.name +
-        '  ·  Rank #' +
-        result.rank +
-        '  ·  Best ' +
-        result.score
+      const result = await finishRanked(game, round)
+      const rows = [{ ...result, id: game.id, strokes: score }]
+      if (result.splits) rows.unshift(result.splits.front, result.splits.back)
+      card.posted(result.name, rows.map((row) => ({
+        ...row, label: formats.get(row.id)?.label || 'Round',
+      })), { openBoard })
     } catch (err) {
-      if (err instanceof ApiError && err.kind === 'expired') {
-        clearRanked(courseId, { ticket })
+      if (err instanceof ApiError && err.code === 'expired' && game.player && err.player === game.player) {
+        card.pending('This round has expired. Check the leaderboard for your posted scores.')
+        return
       }
-      const retry = document.createElement('button')
-      retry.textContent = 'Retry'
-      retry.onclick = submit
-      note.replaceChildren(err.message + ' ', retry)
+      const message = err.player && game.player && err.player !== game.player
+        ? 'Sign in as ' + game.player + ' to confirm this score.'
+        : 'Score unconfirmed. ' + err.message
+      card.error(message, () => {
+        game._finishAttempt = null
+        submit()
+      })
     }
   }
   submit()
@@ -1084,15 +1178,24 @@ export function holeStandings(wrap, course, round, ranked) {
   const index = ranked ? round.hole : route.index
   const scores = round.players.map((p) => p.scores[round.hole])
   const isRankedCourse = Boolean(ranked && ranked.id !== 'daily')
+  const turn = splitBoards(ranked?.id) && index === 8 ? rankedCard(wrap) : null
   const box = document.createElement('section')
   box.className = 'hole-board'
   wrap.append(box)
   async function load() {
     box.textContent = 'Loading hole standings…'
+    let posted = false
+    if (turn) turn.pending('Checking Front 9…')
     try {
       let data
       if (isRankedCourse) {
         const synced = await syncRankedCheckpoints(course, ranked)
+        if (turn) {
+          const front = ranked.splits?.front
+          if (!front) throw malformedError()
+          turn.posted(ranked.player, [{ ...front, label: 'Front 9' }], { preview: api })
+          posted = true
+        }
         data =
           synced.lastBoard && synced.ackedHoles === index + 1
             ? synced.lastBoard
@@ -1137,10 +1240,16 @@ export function holeStandings(wrap, course, round, ranked) {
       }
       if (!ranked) box.append('Comparison only · Play ranked to post')
     } catch {
+      if (turn && !posted) {
+        turn.error('Front 9 unconfirmed. Retry here or keep playing to sync later.', load)
+        box.textContent = ''
+        return
+      }
       const retry = document.createElement('button')
       retry.textContent = 'Retry'
       retry.onclick = load
-      box.replaceChildren('Hole standings unavailable. ', retry)
+      const pending = isRankedCourse && !(ranked.ackedHoles > index)
+      box.replaceChildren(pending ? 'Hole score unconfirmed. ' : 'Hole standings unavailable. ', retry)
     }
   }
   load()

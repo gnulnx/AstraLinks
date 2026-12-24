@@ -2,13 +2,15 @@ import { createOnline } from './online.js'
 import { dailyHole } from './daily.js'
 import { addSharing, sharedWind } from './share.js'
 import {
-  savedSolo, saveSolo, discardSolo, savedRanked, saveRanked, hideRanked, formatHoleProgress,
+  savedSolo, pendingSoloSave, soloSaveChanged, saveSolo, discardSolo,
+  savedRanked, saveRanked, hideRanked, formatHoleProgress,
 } from './progress.js'
 import { broadcast } from './broadcast.js'
 import { rememberShot } from './highlights.js'
 import {
   rankings,
   discardRanked,
+  finishRanked,
   postScore,
   dailyShot,
   topShots,
@@ -87,7 +89,9 @@ function refreshLobby() {
     discard.onclick = saved ? () => confirmDiscard(saved) : null
     if (!saved) return resume.replaceChildren()
     const progress = document.createElement('span')
-    progress.textContent = formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
+    const pending = saved.ticket && saved.stage === 'finished'
+    if (pending) label = 'Confirm score'
+    progress.textContent = pending ? 'Final' : formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
     resume.replaceChildren(label + ' ' + saved.course.name + ' ', progress)
   }
   showSave($('soloSave'), savedSolo(), 'Resume')
@@ -333,10 +337,12 @@ function dialog(key, kicker, title, content, actions) {
 }
 modal.oncancel = (e) => {
   e.preventDefault()
-  if (dialogKey === 'exit' || dialogKey === 'discard') $('modalActions').firstElementChild.click()
+  if (dialogKey === 'replaceSolo') return $('modalActions').lastElementChild.click()
+  if (['exit', 'discard', 'help'].includes(dialogKey)) $('modalActions').firstElementChild.click()
 }
 const para = (text) => Object.assign(document.createElement('p'), { textContent: text })
 function leave(message = '') {
+  const played = isSoloRound() ? course : null
   launchGeneration++
   lastAnimateAt = 0
   renderGuard.clearPendingRender()
@@ -368,7 +374,7 @@ function leave(message = '') {
   loadedHole = -1
   closeDialog()
   switchScreen('lobby')
-  menu.restore()
+  menu.restore(played)
   refreshLobby()
   $('message').textContent = message
   if (location.search) history.replaceState(null, '', location.pathname)
@@ -492,13 +498,17 @@ function aimChange(degrees) {
   scene?.markShadowDirty(350)
   readout()
 }
+const idleSwingHint = matchMedia('(pointer: coarse)').matches
+  ? '3 taps · Gold then green'
+  : 'Tap / Space · Gold then green'
+$('swingHint').textContent = idleSwingHint
 function updateSwing(position = CENTER, shownPower = suggestedPower) {
   const phase = swingState?.phase ?? 'idle'
   const meter = $('swingMeter')
   if (meter.dataset.phase !== phase) {
     meter.dataset.phase = phase
     const [label, hint, action] = {
-      idle: ['Swing timing', 'Tap / Space · Gold then green', 'Start swing'],
+      idle: ['Swing timing', idleSwingHint, 'Start swing'],
       power: ['Backswing', 'Set power at the gold tick', 'Set power'],
       strike: ['Downswing', 'Press at the green line', 'Strike ball'],
     }[phase]
@@ -646,7 +656,15 @@ function refresh(reset = true) {
 function showCard() {
   const practice = course.practice && !socket && round.players.length === 1
   const daily = ranked?.id === 'daily'
+  // Keep the last green and highlight replay intact. Once they finish, go
+  // straight to the final card rather than asking to finish a second time.
+  if (ranked && !daily && round.stage === 'card' && round.hole === course.holes.length - 1)
+    nextHole(course, round)
   const done = round.stage === 'finished' || practice
+  function viewBoard(id) {
+    leave()
+    openBoard(id)
+  }
   const { wrap, art } = scorecard(course, round)
   if (boardsEnabled && (!done || practice || daily)) holeStandings(wrap, course, round, ranked)
   if (!done && socket && seat === 1) wrap.append(para('Player 1 advances the round.'))
@@ -656,7 +674,7 @@ function showCard() {
     wrap.append(info)
   } else if (done && ranked) {
     round.winds = ranked.winds
-    postScore(wrap, ranked, round)
+    postScore(wrap, ranked, round, viewBoard)
   }
   if (done && round.target) {
     const total = round.players[0].scores.reduce((a, b) => a + b, 0)
@@ -695,13 +713,7 @@ function showCard() {
         ]
   if (done && ranked) {
     const id = ranked.id
-    actions.unshift([
-      'Leaderboard',
-      () => {
-        leave()
-        openBoard(id)
-      },
-    ])
+    actions.unshift(['Leaderboard', () => viewBoard(id)])
   }
   if (practice) {
     actions.unshift([
@@ -713,14 +725,7 @@ function showCard() {
     ])
     const nine = practiceRoute(course.holes[0].layout)
     if (course.holes[0].layout && rankedCourses.has(nine))
-      actions.splice(1, 0, [
-        'Play nine',
-        () => {
-          closeDialog()
-          menu.load(nine)
-          startSolo(null)
-        },
-      ])
+      actions.splice(1, 0, ['Play nine', () => quickPlay(nine)])
   }
   if (done && daily)
     actions.splice(1, 0, [
@@ -747,7 +752,15 @@ function showCard() {
   )
   modal.classList.replace('club-dialog', 'score-sheet')
   $('modalHead').style.setProperty('--scenery', 'url("' + art + '")')
-  if (done || !socket || seat === 0) $('modalActions').firstElementChild.classList.add('primary')
+  if (done || !socket || seat === 0) {
+    const primary = $('modalActions').firstElementChild
+    primary.classList.add('primary')
+    if (ranked && !daily) {
+      // A long card can autofocus Share below the fold, hiding the results.
+      primary.focus({ preventScroll: true })
+      modal.scrollTop = 0
+    }
+  }
 }
 function sync() {
   refresh()
@@ -967,15 +980,14 @@ function send(data) {
   if (socket?.readyState !== 1 || !round) return
   socket.send(JSON.stringify({ ...data, turn: round.turn, match }))
 }
-$('help').onclick = () =>
+$('help').onclick = () => {
+  const help = $('shotHelp').content.cloneNode(true)
+  for (const el of help.querySelectorAll(lab ? '.round-help' : '.lab-help')) el.remove()
   dialog(
     'help',
-    'SHOT CONTROLS',
+    'THREE TAPS PER SWING',
     'How to play',
-    para(
-      lab ? 'Pick a start and switch HUD options on or off. Low view looks straight down the green from behind the ball. Grade is positive uphill. Arrows point downhill. The white line goes to the cup and gold shows your aim. Use left and right to aim, then tap three times to start, choose pace and strike. The ball returns to the same spot after each putt. Reset clears your aim and tally.' :
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick suggests power. For a layup, change clubs to target the pin. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
-    ),
+    help,
     [
       [
         'Back to round',
@@ -986,10 +998,13 @@ $('help').onclick = () =>
       ],
     ],
   )
+  $('modalBody').scrollTop = 0
+}
 function swing() {
   if (!ownTurn() || modal.open || swingState?.input) return
   const now = performance.now()
   if (!swingState) {
+    if (isSoloRound() && !round.turn && soloSaveChanged(round)) return leave(quickPlayChanged)
     swingState = { phase: 'power', start: now, meter: club === 5 ? puttScale : null }
     updateControls()
     updateSwing(CENTER, 0)
@@ -1052,9 +1067,15 @@ function strike(input, now, commitment = null) {
   if (shot) {
     if (ranked) {
       ranked.shots.push(input)
-      saveRankedRound()
-      // H1: Checkpoint completed holes immediately, decoupled from scorecard leaderboard UI.
-      if (round.stage === 'card') syncRankedCheckpoints(course, ranked).catch(() => {})
+      const saved = saveRankedRound()
+      if (round.stage === 'card') {
+        if (round.hole === course.holes.length - 1) {
+          ranked.finishSaved = saved
+          finishRanked(ranked, round).then(refreshIfInLobby, () => {})
+        } else {
+          syncRankedCheckpoints(course, ranked).catch(() => {})
+        }
+      }
     } else if (isSoloRound()) saveSolo(course, round)
     flight = { shot, start: now }
     refresh(false)
@@ -1172,6 +1193,7 @@ function isSoloRound() {
   return round && !ranked && !socket && !course.practice && round.players.length === 1
 }
 function saveRankedRound() {
+  if (ranked._finished) return false
   // Once claimed, a ticket removed by another tab must stay gone.
   const saved = saveRanked(ranked, { requireExisting: hasRankedSave })
   if (saved) hasRankedSave = true
@@ -1182,19 +1204,23 @@ function exitText() {
   if (ranked?.id === 'daily') return 'Your Daily Hole progress is saved on the server. Resume from Daily Hole before midnight UTC.'
   if (ranked) {
     if (!ranked.shots?.length) {
-      return 'No strokes recorded yet. You can resume this ranked round or start a new one from the clubhouse.'
+      return 'No strokes recorded yet. Choose this course and format in Play Ranked to resume, start over or discard.'
     }
+    if (ranked._finished) return 'Your score is on the leaderboard.'
+    if (ranked._finishAttempt)
+      return ranked.finishSaved === false
+        ? 'This browser couldn’t save your last swing. Stay to confirm your score before leaving.'
+        : 'Your score is awaiting confirmation. You can confirm it from the clubhouse.'
     const localSaved = saveRankedRound()
     const acked = ranked.ackedHoles || 0
     const warnSuffix = ranked.storageWarning ? ' ' + ranked.storageWarning : ''
     if (localSaved && acked > 0) {
       return (
-        'Your ranked round is saved on this device and ' +
+        (ranked.splits?.front ? 'Your Front 9 is on the leaderboard. ' : '') +
+        'Saved on this device. ' +
         acked +
-        (acked === 1 ? ' completed hole is' : ' completed holes are') +
-        ' saved on the server. Resume from the clubhouse or leaderboard to finish all ' +
-        course.holes.length +
-        ' holes and post your total.' +
+        (acked === 1 ? ' hole verified.' : ' holes verified.') +
+        ' Resume from the clubhouse or leaderboard to post your total.' +
         warnSuffix
       )
     }
@@ -1227,20 +1253,20 @@ function exitText() {
     return 'Your round is saved on this device. Choose Resume in the clubhouse to pick up here.'
   return 'This browser couldn’t save the round. Leaving will lose your progress.'
 }
-$('resume').onclick = () => {
-  const saved = savedSolo()
+function resumeSolo(saved) {
   if (!saved) return refreshLobby()
   course = saved.course
   startSolo(null, saved.round)
 }
+$('resume').onclick = () => resumeSolo(savedSolo())
 $('resumeRanked').onclick = async () => {
   const saved = savedRanked()
   if (!saved) return refreshLobby()
   const gen = ++launchGeneration
   $('resumeRanked').disabled = true
-  $('message').textContent = 'Resuming ranked round…'
+  $('message').textContent = saved.stage === 'finished' ? 'Checking your score…' : 'Resuming ranked round…'
   try {
-    const resumed = await openBoard.resume(saved.id, () => gen === launchGeneration)
+    const resumed = await openBoard.resume(saved, () => gen === launchGeneration)
     if (resumed) $('message').textContent = ''
     else if (gen === launchGeneration) $('message').textContent = 'Round changed. Try Resume again.'
   } catch (err) {
@@ -1256,14 +1282,62 @@ $('resumeRanked').onclick = async () => {
     $('resumeRanked').disabled = false
   }
 }
-$('solo').onclick = () => startSolo(null)
-function startSolo(game, previous) {
+const quickPlayChanged = 'Your Quick Play save changed. Check the clubhouse and try again.'
+function quickPlay(nine) {
+  const target = nine ? rankedCourses.get(nine) : course
+  if (target.practice) return startSolo(null)
+  const fresh = newRound(target)
+  const saved = pendingSoloSave(fresh)
+  function start() {
+    if (modal.open) closeDialog()
+    if (nine) menu.load(nine)
+    startSolo(null, null, fresh)
+  }
+  if (!saved?.round.turn) return start()
+  launchGeneration++
+  $('message').textContent = ''
+  function cancel() {
+    closeDialog()
+    if (nine) showCard()
+    else refreshLobby()
+  }
+  function choose(resume) {
+    if (soloSaveChanged(fresh)) {
+      cancel()
+      if (nine) $('modalBody').prepend(para(quickPlayChanged))
+      else $('message').textContent = quickPlayChanged
+      return
+    }
+    if (!resume) return start()
+    closeDialog()
+    resumeSolo(saved)
+  }
+  const note = para('Resume where you left off, or start a new round on ' + target.name +
+    '. Your first stroke in the new round replaces this save.')
+  note.className = 'quick-play-warning'
+  modal.setAttribute('aria-describedby', 'modalKicker modalBody')
+  dialog(
+    'replaceSolo',
+    saved.course.name + ' · ' + formatHoleProgress(saved.course, saved.round.hole),
+    'Resume Quick Play?',
+    note,
+    [
+      ['Resume round', () => choose(true)],
+      ['Replace round', () => choose(false)],
+      ['Cancel', cancel],
+    ],
+  )
+  $('modalActions').firstElementChild.classList.add('primary')
+  $('modalActions').firstElementChild.focus()
+}
+$('solo').onclick = () => quickPlay()
+function startSolo(game, previous, fresh) {
   launchGeneration++
   if (!playingSurface()) return
   ranked = game
   let openingShot
   hasRankedSave = Boolean(game && !game.storageWarning)
-  round = previous || newRound(course)
+  round = previous || fresh || newRound(course)
   if (ranked) round.wind = ranked.winds[round.hole]
   else if (!previous) {
     round.target = challengeTarget

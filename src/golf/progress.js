@@ -4,8 +4,8 @@ import { newRound, nextHole, takeShot } from './round.js'
 const key = 'astralinks.solo.v1'
 const rankedKey = 'astralinks.ranked.v1'
 const RANKED_MAX_AGE_MS = 7 * 86400000
-// Remember the exact save each live round loaded or wrote. A new Quick Play
-// can replace a save, but a stale tab cannot restore a discard or erase a newer round.
+// Keep the exact slot the player saw, including an empty slot. Opening a
+// replacement tee never writes storage or gives permission to replace a later save.
 const soloSnapshots = new WeakMap()
 
 // Guarded storage lookup: never throws SecurityError when storage is blocked.
@@ -25,12 +25,16 @@ export function formatHoleProgress(course, holeIndex) {
   return routed === step ? `Hole ${routed} of ${total}` : `Hole ${routed} (${step} of ${total})`
 }
 
-// One local solo slot, separate from online seats, daily and ranked attempts.
-export function savedSolo(explicitStorage) {
+function soloSnapshot(explicitStorage) {
   try {
-    const storage = safeStorage(explicitStorage)
-    if (!storage) return
-    const snapshot = storage.getItem(key)
+    return safeStorage(explicitStorage)?.getItem(key) ?? null
+  } catch {
+    return null
+  }
+}
+
+function decodeSolo(snapshot) {
+  try {
     const saved = JSON.parse(snapshot)
     if (!saved || !validCourse(saved.course) || !Array.isArray(saved.round?.winds)) return
     const { round, course } = saved
@@ -48,11 +52,28 @@ export function savedSolo(explicitStorage) {
   } catch {}
 }
 
+// One local solo slot, separate from online seats, daily and ranked attempts.
+export function savedSolo(explicitStorage) {
+  return decodeSolo(soloSnapshot(explicitStorage))
+}
+
+export function pendingSoloSave(fresh, explicitStorage) {
+  const snapshot = soloSnapshot(explicitStorage)
+  soloSnapshots.set(fresh, snapshot)
+  return decodeSolo(snapshot)
+}
+
+export function soloSaveChanged(round, explicitStorage) {
+  return soloSnapshots.has(round) && soloSnapshots.get(round) !== soloSnapshot(explicitStorage)
+}
+
 export function saveSolo(course, round, explicitStorage) {
   try {
     const storage = safeStorage(explicitStorage)
     if (!storage) return false
-    if (soloSnapshots.has(round) && soloSnapshots.get(round) !== storage.getItem(key)) return false
+    const current = storage.getItem(key) ?? null
+    if (soloSnapshots.has(round) && soloSnapshots.get(round) !== current) return false
+    if ((!soloSnapshots.has(round) || !round.turn) && decodeSolo(current)?.round.turn) return false
     if (round.stage === 'finished') storage.removeItem(key)
     else {
       const snapshot = JSON.stringify({ course, round })

@@ -96,6 +96,7 @@
           <small id="selectionMode"></small>
           <h2 id="selectionName"></h2>
           <p id="details"></p>
+          <button id="replayPractice" hidden>Replay hole</button>
           <div class="saved-round" id="soloSave" hidden>
             <button id="resume"></button>
             <button id="discardSolo" aria-label="Discard Quick Play round" aria-haspopup="dialog">Discard</button>
@@ -113,8 +114,9 @@
             <h2 id="boardTitle">Leaderboard</h2>
             <button id="boardClose" aria-label="Close">×</button>
           </div>
-          <div id="boardCourses" aria-label="Ranked courses"></div>
+          <div id="boardCourses" role="group" aria-label="Ranked courses"></div>
           <section class="board-paper">
+            <div id="boardFormats" role="group" aria-label="Round format" hidden></div>
             <select id="boardHole" aria-label="Course or hole standings" hidden></select>
             <div id="boardInfo"></div>
             <div id="standings"></div>
@@ -150,6 +152,7 @@
         </dialog>
         <dialog id="chooser" aria-labelledby="chooseTitle">
           <div class="choose-heading">
+            <span class="ranked-brand" aria-hidden="true"><b>✳</b> AstraLinks</span>
             <h2 id="chooseTitle"></h2>
             <button id="openLab" hidden>Putting lab</button>
             <select id="courseMode" aria-label="Play mode">
@@ -166,13 +169,24 @@
           <div id="carousel" aria-label="Course carousel">
             <button id="previous" aria-label="Previous course">‹</button>
             <div id="poster" role="group" tabindex="-1" aria-labelledby="courseTitle" aria-describedby="courseStats">
-              <span id="coursePosition"></span>
-              <strong id="courseTitle" aria-live="polite"></strong>
-              <span id="courseStats"></span>
-              <div id="courseRoutes" class="route-options" role="group" aria-label="Select round"></div>
+              <div class="course-summary">
+                <div class="course-description">
+                  <span id="rankedRegion"></span>
+                  <strong id="courseTitle" aria-live="polite"></strong>
+                  <span id="courseStats"></span>
+                </div>
+                <div id="courseArrows">
+                  <span id="coursePosition"></span>
+                </div>
+              </div>
+              <div class="course-actions">
+                <div id="courseRoutes" class="route-options" role="group" aria-label="Select round"></div>
+                <span id="rankedBenefit"></span>
+                <button id="rankedTeeOff" aria-describedby="rankedBenefit"></button>
+              </div>
             </div>
             <button id="next" aria-label="Next course">›</button>
-            <div id="courseDots"></div>
+            <div id="courseDots" role="group" aria-label="Courses"></div>
           </div>
           <div id="choices"></div>
         </dialog>
@@ -259,7 +273,7 @@
               <div class="meter-track" aria-hidden="true">
                 <i id="powerTarget"></i><i class="strike-zone"></i><i id="swingNeedle"></i>
               </div>
-              <span id="swingHint">Tap / Space · Gold then green</span>
+              <span id="swingHint">3 taps · Gold then green</span>
             </div>
             <button id="swing">
               <svg viewBox="0 0 36 42" aria-hidden="true">
@@ -343,15 +357,34 @@
       </form>
     </dialog><!-- endlocal -->
     <dialog id="routeCard" aria-labelledby="routeTitle">
-      <small>ASTRALINKS GOLF CLUB &nbsp; / &nbsp; MAINE</small>
-      <h2 id="routeTitle">Tideline Links</h2>
-      <table>
-        <thead><tr><th>Hole</th><th>Par</th><th>Yd</th><th>The shot</th></tr></thead>
-        <tbody></tbody>
-        <tfoot></tfoot>
-      </table>
-      <form method="dialog"><button class="primary">Back to clubhouse</button></form>
+      <form method="dialog">
+        <div>
+          <small id="routeRegion"></small>
+          <h2 id="routeTitle"></h2>
+        </div>
+        <button class="primary" aria-label="Close scorecard" autofocus>×</button>
+      </form>
+      <div id="routeRows" role="region" aria-labelledby="routeTitle" tabindex="0">
+        <table>
+          <thead><tr><th>Hole</th><th>Par</th><th>Yd</th><th>The shot</th></tr></thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </div>
     </dialog>
+    <template id="shotHelp">
+      <ol class="swing-steps">
+        <li><strong>Start swing</strong> Tap to start the backswing.</li>
+        <li><strong>Set power</strong> Tap at the gold tick for the suggested power.</li>
+        <li><strong>Strike ball</strong> Tap as the marker returns to the green line.</li>
+      </ol>
+      <p>Early strikes pull left. Late strikes push right.</p>
+      <p class="round-help"><strong>Aim</strong> with the left and right arrows. Tap the club to change it or to aim past a layup. The gold line shows full range in still air. Allow for wind, elevation and rollout.</p>
+      <p class="round-help"><strong>Backspin</strong> works on short grass. Stop checks the ball after its first hop. Spin pulls it back. Tap again to clear.</p>
+      <p><strong>Putting</strong> arrows point downhill. Aim up the slope. Halfway back is the suggested pace unless the putter is at its limit. Turn on Cup up in HUD options to keep the cup above the ball.</p>
+      <p class="lab-help"><strong>Putting lab</strong> returns the ball to your starting spot. Reset clears your aim and tally. Low view looks down the green from behind the ball. White points to the cup, gold shows your aim, and positive grade means uphill.</p>
+      <p class="keyboard-help"><strong>Keyboard</strong> Press Space three times to swing. ← → aim. <span class="round-help">↑ ↓ change clubs. V toggles the flyover.</span> F toggles full screen. H hides or restores the controls.</p>
+    </template>
     <dialog id="modal" aria-labelledby="modalTitle">
       <div id="modalHead">
         <small id="modalKicker"></small>
