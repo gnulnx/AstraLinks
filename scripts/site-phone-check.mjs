@@ -21,7 +21,7 @@ for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys
       const page = await browser.newPage(devices[device])
       await checkPhone(page, preview.url, sizes, 'test-results/phones/' + name)
       await page.close()
-      await checkDisconnects(await browser.newPage(devices[device]), preview.url)
+      await checkDisconnects(await browser.newPage(devices[device]), preview)
     } finally {
       await browser.close()
     }

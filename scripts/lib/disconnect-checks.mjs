@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
 // Use only the loopback Worker with its own empty database. No live accounts.
-export async function checkDisconnects(page, url) {
+export async function checkDisconnects(page, { url, dropNextReply }) {
   assert.equal(new URL(url).hostname, '127.0.0.1')
   page.setDefaultTimeout(35000)
   const errors = []
@@ -49,27 +49,18 @@ export async function checkDisconnects(page, url) {
   await page.fill('#handle', 'Mobile_Test')
   await page.tap('#rankStart')
   await page.waitForSelector('#game')
-  const endpoint = '**/api/rankings/daily/shot'
-  let committed
-  await page.route(
-    endpoint,
-    async (route) => {
-      const response = await route.fetch()
-      committed = await response.json()
-      await route.abort('connectionreset')
-    },
-    { times: 1 },
-  )
+  const endpoint = '/api/rankings/daily/shot'
+  const daily = dropNextReply(endpoint)
   await page.evaluate(() => {
     for (let i = 0; i < 3; i++) document.querySelector('#swing').click()
   })
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await retry.waitFor()
-  assert.equal(committed?.round?.turn, 1)
-  const ack = page.waitForResponse(endpoint)
+  assert.equal(daily.committed?.round?.turn, 1)
+  const ack = page.waitForResponse(url + endpoint)
   await retry.tap()
   const saved = await (await ack).json()
-  assert.deepEqual(saved.round, committed.round)
+  assert.deepEqual(saved.round, daily.committed.round)
   await page.reload()
   await page.tap('#daily')
   await page.getByRole('button', { name: 'Resume daily' }).tap()
@@ -79,20 +70,12 @@ export async function checkDisconnects(page, url) {
 
   // Lose a ranked hole checkpoint after commit. Retry exactly the original
   // inputs and verify the authoritative progress when reopening the board.
-  let first
-  await page.route(
-    '**/api/rankings/timberfall/hole',
-    async (route) => {
-      const response = await route.fetch()
-      first = (await response.json()).checkpoint
-      await route.abort('connectionreset')
-    },
-    { times: 1 },
-  )
+  const ranked = dropNextReply('/api/rankings/timberfall/hole')
   const result = await page.evaluate(async () => {
     const request = async (path, body) => {
       const response = await fetch('/api/rankings/timberfall' + path, {
         method: body ? 'POST' : 'GET',
+        signal: AbortSignal.timeout(15000),
         headers: {
           'Content-Type': 'application/json',
           Authorization: 'Bearer ' + localStorage.getItem('astralinks.player'),
@@ -114,8 +97,8 @@ export async function checkDisconnects(page, url) {
     return { lost, checkpoint, completed: activeRound.completedHoles }
   })
   assert.ok(result.lost)
-  assert.equal(first?.completedHoles, 1)
-  assert.deepEqual(result.checkpoint, first)
+  assert.equal(ranked.committed?.checkpoint?.completedHoles, 1)
+  assert.deepEqual(result.checkpoint, ranked.committed.checkpoint)
   assert.equal(result.completed, 1)
   assert.deepEqual(errors, [])
   console.log('Timberfall ranked retry preserved one completed hole')
