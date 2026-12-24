@@ -43,6 +43,7 @@ try {
   // Fix the host wind, then use the real three-click driver meter on Stormbreak.
   await page.click('#playRanked')
   await page.click('#courseRoutes button[value=tideline]')
+  await page.click('#rankedTeeOff')
   await page.fill('#handle', 'AcePilot')
   const random = Math.random
   try {

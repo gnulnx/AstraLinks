@@ -35,6 +35,7 @@ try {
   assert.equal(await page.inputValue('#courseMode'), 'playRanked')
   assert.ok(await page.locator('#board').isHidden())
   await page.click('#courseRoutes button[value=tideline]')
+  await page.click('#rankedTeeOff')
   await page.waitForSelector('#handle')
   assert.deepEqual(starts, [])
   assert.equal(await page.textContent('#boardTitle'), 'Tideline Links')
@@ -46,9 +47,21 @@ try {
   await page.click('#rankings')
   await page.waitForSelector('#rankStart')
   assert.equal(await page.locator('#handle').isVisible(), false)
+  assert.equal(await page.locator('#boardCourses button').count(), 4)
+  assert.equal(await page.locator('#boardFormats button').count(), 3)
+  await page.click('#boardCourses button[value=timberfall]')
+  await page.click('#boardFormats button[value=timberfull]')
+  assert.equal(await page.locator('#boardHole option').count(), 19)
+  await page.selectOption('#boardHole', '17')
+  await page.getByText(/Top 5/).waitFor()
+  assert.equal(await page.locator('#boardCourses [aria-pressed=true]').getAttribute('value'), 'timberfall')
+  assert.equal(await page.locator('#boardFormats [aria-pressed=true]').getAttribute('value'), 'timberfull')
+  await page.selectOption('#boardHole', '')
+  await page.getByText(/18 holes.*Par 72/).waitFor()
   await snap('rank-desktop')
   await page.setViewportSize({ width: 375, height: 740 })
   await page.click('#boardCourses button:last-child')
+  assert.ok(await page.locator('#boardFormats').isHidden())
   await page.click('#rankStart')
   await page.waitForSelector('#handle')
   assert.equal(await page.textContent('#boardTitle'), 'Coastal Nine')
@@ -61,6 +74,7 @@ try {
   assert.equal(await page.textContent('#courseLabel'), 'COASTAL NINE')
   await page.click('#exitGame')
   assert.match(await page.textContent('#modalBody'), /No strokes recorded yet/)
+  assert.match(await page.textContent('#modalBody'), /Play Ranked/)
   assert.ok(await page.locator('#modal.club-dialog').isVisible())
   await page.keyboard.press('Escape')
   await page.locator('#modal').waitFor({ state: 'hidden' })
@@ -93,6 +107,8 @@ try {
     assert.ok(await page.locator('#board').isHidden())
     assert.deepEqual(starts, [])
     await page.click('#courseRoutes button[value=' + id + ']')
+    assert.deepEqual(starts, [])
+    await page.click('#rankedTeeOff')
     if (id === 'stock') {
       // Coastal Nine already has an active ranked round from earlier in this session;
       // server-enforced active-round protection opens the board to Resume or confirm discard.
@@ -116,7 +132,8 @@ try {
   // but this browser still owns the old zero-stroke Back 9 save.
   const openBack = async () => {
     await page.click('#rankings')
-    await page.click('#boardCourses button[value=back]')
+    await page.click('#boardCourses button[value=tideline]')
+    await page.click('#boardFormats button[value=back]')
     await page.getByRole('button', { name: 'Resume ranked round' }).waitFor()
   }
   const localTicket = () => page.evaluate(() =>
