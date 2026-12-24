@@ -102,7 +102,11 @@ npm run test:phones
 
 Use `npm run test:phones -- webkit` or `npm run test:phones -- chromium` for a single engine. The [browser workflow](.github/workflows/course-launch.yml) runs both on pull requests and pushes to `main`. It keeps the screenshots for 14 days. Local images go to `test-results/phones/`.
 
-Playwright emulates Pixel and iPhone touch input at eight viewport sizes, including short screens with browser bars and landscape. The checks cover the clubhouse, leaderboard, routes, WebGL tee view, ball clearance, rotation, putting and a three-tap bunker shot. The local preview serves the compiled Worker and client on loopback and accepts only reads.
+Playwright emulates Pixel and iPhone touch input at eight viewport sizes, including short screens with browser bars and landscape. Both engines open every Timberfall tee. The checks also cover the clubhouse, leaderboard, routes, ball clearance, rotation, a saved downhill recovery, two timed drives at The Trestle, putting and a three-tap bunker shot.
+
+The preview serves the compiled Worker and client on loopback. Only the temporary in-memory database receives writes. The phone suite drops a panorama request, disconnects mid-swing, resumes a solo round and loses two responses after the Worker commits them. It verifies one Daily swing and one ranked hole after retry. A loaded solo round can continue during an outage. A cold start still needs the site, and server progress needs a connection.
+
+Run `npm run test:terrain` for the same 45-hole mesh check as CI. Add `-- --full` for the larger sweep. [The course handoff](docs/timberfall-ridge.md) has the shot recipes and performance notes.
 
 Before merging a release, review the same build on the restricted staging Site. Check touch timing, rotation, audio, safe areas and sustained play on Android Chrome and iPhone Safari, plus mouse and keyboard on macOS and Windows. Review the stage separately from the public Site. These GitHub workflows run checks only. Keep the Sites project identities, audiences and databases separate.
 

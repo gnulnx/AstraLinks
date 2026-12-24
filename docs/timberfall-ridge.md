@@ -1,6 +1,6 @@
 # Timberfall Ridge · Canadian Rockies
 
-Local review build. The nine-hole loops meet at the red tram. North is uphill in this schematic. The camera rotates with each hole.
+Staging candidate. The nine-hole loops meet at the red tram. North is uphill in this schematic. The camera rotates with each hole.
 
 ```
                         Split summit
@@ -21,7 +21,7 @@ The cable frames the notch from 1 and crosses under 13. The first long view of t
 
 ## Local preview
 
-[Bell Meadow sand save](http://127.0.0.1:4188/?practice=meadow&drill=sand) · [Bridal Veil](http://127.0.0.1:4188/?practice=veil) · [Stillwater](http://127.0.0.1:4188/?practice=stillwater) · [The Trestle](http://127.0.0.1:4188/?practice=trestle)
+[Bell Meadow sand save](http://127.0.0.1:4188/?practice=meadow&drill=sand) · [Bridal Veil](http://127.0.0.1:4188/?practice=veil) · [Stillwater](http://127.0.0.1:4188/?practice=stillwater) · [The Trestle](http://127.0.0.1:4188/?practice=trestle) · [Train drill](http://127.0.0.1:4188/?practice=trestle&drill=train)
 
 [All 18](http://127.0.0.1:4188/?course=timberfull) · [Front 9](http://127.0.0.1:4188/?course=timberfall) · [Back 9](http://127.0.0.1:4188/?course=timberback)
 
@@ -34,9 +34,39 @@ HOST=127.0.0.1 PORT=4188 ASTRALINKS_DATA="$PWD/data/timberfall-preview" node ser
 
 This keeps the server on this Mac and its database separate. The route IDs are `timberfall`, `timberback` and `timberfull`. Each has its own round board. The 18-hole route references each nine’s physical holes for individual records. Daily Hole still uses Tideline’s front nine.
 
-## December 23 handoff
+## Staging handoff
 
-The laptop and workstation share the `timberfall-ridge` branch. The recovered game code ends at `075a0c8`. At recovery, GitHub had the original 18-hole course at `790f67d` and the laptop had six additional commits. Use `git log --oneline 790f67d..HEAD` to list them. This is a local review build.
+Review `timberfall-ridge` against `main`. The first release goal is a full round that survives interruptions, with readable slopes and responsive controls on phones. Keep rankings and solo saves separate on staging, the laptop and production. GitHub Actions runs tests on pull requests and main. Promotion to the public Site is a separate decision after staging review.
+
+### The Trestle
+
+The track spans 456 yards across the valley, 230 yards from the tee. A 120-yard opening leaves the river and fairway clear of piers. The train travels in both directions. The contact frame supplies the phase for the scored trajectory and replay. During flight the train follows the ball's simulated time, including the launch easing. A delayed reply cannot change which coach was there. The flyover has its own camera and train timing.
+
+- In a normal round the driver suggests **17° on the HUD and 67% power**. The layup stayed on the fairway in 224 centered strikes across 5–18 mph and 16 headings. Each suggested second stroke cleared the bridge in this sweep. The river, bunkers and crosswind still matter.
+- The [crossing drill](http://127.0.0.1:4188/?practice=trestle&drill=train) is solo Practice only. Select **Play the crossing** for a straight 18 mph tailwind and 6° aim. Hold the line and try the two powers below. Normal play keeps its own wind. Anyone using a shared challenge plays its recorded winds.
+- Each ranked round gets server-issued winds for its holes. Daily uses the UTC date and Tideline's front nine. Two players in a friend match share the same wind for the hole. Wind stays constant during each hole.
+
+| Driver aim on HUD | Power | Crossing | Finish | Left |
+| --- | --- | --- | --- | --- |
+| 6° | 90% | Under the occupied span | 269 yd · Fairway | 124 yd |
+| 6° | 100% | Over the roof | 304 yd · Fairway | 92 yd |
+| 10° | 96% | Coach side | 205 yd · Fairway | 195 yd |
+| 10° | 96% | Clear track | 282 yd · Rough | 123 yd |
+| 10° | 98% | Roof bounce | 348 yd · Rough | 106 yd |
+
+These are centered strikes in the drill wind. The occupied and clear examples start at 2,500 and 8,200 milliseconds in the train cycle. [The simulation tests](../test/rail.test.js) cover both travel directions, deck and support contacts, a splash, ranked replay and the two-player server. [The phone tests](../scripts/lib/phone-checks.mjs) vary only the wait before the same swing.
+
+### Turf and phone performance
+
+The ball, stance and scoring use a continuous height field. The older rendered grid bridged hollows outside the green. On No. 11 the reproduced 181-yard shot finished in rough with 27 yards left and visible grass 1.47 yards above the lie. The revised mesh differs by 0.0011 yard at that point. The renderer keeps full-precision positions, packs normals and grass boundaries, and refines only near the roll and stance. It builds on the device using the existing survey and shot. No terrain tiles or new requests are needed. Resuming a round creates the local detail even when there is no shot animation.
+
+On that shot, the position, normal, cut, bank and index buffers totaled 2,271,214 bytes after the roll, down from 2,923,776. This measures turf buffers only. A 50,473-shot sweep of 45 holes found no sampled midpoint or stop with an absolute error of a ball-center height (0.089 yard) or more. The largest error was 0.0516 yard at Cathedral Beach. These are stress cases, not player statistics.
+
+The recovered build crashed WebKit while constructing rocks at Spillway, Bridal Veil, Midstation, The Needle, Snowmelt and Stillwater. Reusing the angular samples and ring profile retains the seeded formations. Include all 18 tee launches whenever changing landscape meshes or materials. On the review M1 Max, two complete Chrome practice passes after the fixes had median launches of 263 and 264 ms. Swing samples and phone checks use browser emulation. Test real Android and iPhone hardware before public release.
+
+## December 23 recovery history
+
+The laptop and workstation share the `timberfall-ridge` branch. The recovered game code ends at `075a0c8`. At recovery, GitHub had the original 18-hole course at `790f67d` and the laptop had six additional commits. Use `git log --oneline 790f67d..HEAD` to list them. The following notes describe the recovered snapshot.
 
 The goal is to make the Rockies scenery more distinctive, bring sand and turf feedback to every course, and let a ball on No. 4 bounce off the train the player sees.
 
@@ -49,22 +79,9 @@ The goal is to make the Rockies scenery more distinctive, bring sand and turf fe
 
 The surface effects use the recorded shot, slope and wind. Fresh marks sit on the rendered triangles, last for the current hole and are capped at 16. They don't change the lie, score or roll. Putts don't cut turf. Reduced motion skips the opening shot in the sand drill.
 
-### Where work stopped
+### Where the earlier build stopped
 
-**Live timing is unfinished at `075a0c8`.** The moving train uses the scenery clock. Live swings omit `trainMs`, so [the simulation](../src/golf/round.js) starts the train at zero for every shot. A ball can appear to hit empty space or pass through a visible coach. The flyover and physics tests exercise different paths.
-
-1. Capture the train phase on the contact frame in [main.js](../src/golf/main.js). Pass that phase plus the ball's simulated time through [scene.js](../src/golf/scene.js) to [valley.js](../src/golf/valley.js) for flight and replay. Use the same fraction as `sampleShot`. The [playback curve](../src/golf/swing.js) eases the launch, so raw wall time drifts from the ball. Keep the flyover's separate camera timing.
-2. Verify the visible impact and resulting lie in solo, ranked replay and a two-player session. Check that old shots without a phase still replay.
-3. Make the [test drive](../test/rail.test.js) easy to try in Practice. The same full driver with a centered strike at −11° and 18 mph wind heading −10° hits the leading car at a launch phase of 2,100 ms and the deck at 0 ms. These are absolute angles.
-
-### Reproducing the timing gap
-
-Open [The Trestle with fixed wind](http://127.0.0.1:4188/?practice=trestle&wind=18,6.108652381980153) and choose **Practice solo**. Move left 14 times from the initial aim of +13° to −1° on the HUD. Hit a full driver with a clean strike. Reload between shots. The times below measure from the first tee frame to club contact. Both captures show the ball at 241 yards.
-
-| Contact | Mac Chrome frame | Simulation using the observed timing | Live result at `075a0c8` |
-| --- | --- | --- | --- |
-| 3.200 s | [Red coach in the way](trestle-occupied.jpg) | Train · 227 yd · Rough | Bridge · 369 yd · Fairway |
-| 8.116 s | [Clear deck](trestle-clear.jpg) | Bridge · 369 yd · Fairway | Bridge · 369 yd · Fairway |
+The timing gap below was resolved on the staging branch. At `075a0c8`, the old track ended west of the fairway and live swings omitted `trainMs`. During the original Mac check a full driver at −1° on the HUD with an 18 mph wind heading −10° scored a bridge bounce for 369 yards in both cases. The [occupied track](trestle-occupied.jpg) and [clear deck](trestle-clear.jpg) show the discrepancy at 3.200 and 8.116 seconds from the first tee frame. Use the new crossing drill above to test the current layout.
 
 ### Recovery checks
 
@@ -199,11 +216,13 @@ Look for the copper roof and the first flag. A center drive and right-side 5 iro
 
 ## Verification
 
-Run from the repository root. The browser scripts use Playwright Chromium or the Chrome executable named by `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`.
+Run from the repository root. The desktop browser scripts use Playwright Chromium or the Chrome executable named by `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. The phone suite also needs Playwright WebKit.
 
 | Check | Local coverage |
 | --- | --- |
 | `npm test` | 54 hole finishes, deterministic replay of each route, practice links, wind challenges, saves, map and penalty checks, camera projection, local HTTP ranking submission, surface effects and train collisions |
+| `npm run test:phones` | Built Sites client and Worker, all 18 tees in both engines, landscape and short screens, the crossing, recovery, putting, sand and lost responses |
+| `npm run test:terrain` | 45-hole roll and stop checks against actual triangles. Add `-- --full` for the full stress sweep |
 | `npm run test:browser` | All three launches, Plunge challenge, course list and scorecards, separate ranked starts, existing Daily Hole, save recovery, friend, highlights, putting and render-stall checks |
 | `npm run test:static` | Standalone launch, keyboard and touch controls, same-wind Practice links without API calls |
 | Local friend session | Two Chrome clients on Timberfall 18 with an invite, timed shot, reconnect, restart and leave |
@@ -249,7 +268,7 @@ All seven settled swings recorded 38 moving samples, three inside the target int
 ## Remaining review
 
 - The software-rendered touch test has intermittently reported Stroke 4 when expecting Stroke 3 at Stormbreak Cove and Home Sound. Replaying near-full tee putts in the simulation reproduced those positions and counts through a water penalty. The failing runs did not capture power or the last-shot message, so the cause remains unconfirmed. Kept the original assertions and input timing. The build also reports Vite’s large bundle warning.
-- Compare real swing timing and aim responsiveness on Android and Windows Chrome, including immediately after an aim change. Phone layouts here are Chrome emulations on one Mac. Longer thermal, memory and real-device testing is outstanding.
+- Compare real swing timing and aim responsiveness on Android and Windows Chrome, including immediately after an aim change. Phone layouts use Chromium and WebKit touch emulation on Linux and macOS. Longer thermal, memory and real-device testing is outstanding.
 - Play the round with human timing, especially the layup on 8 and the downhill plays on 13–16. The simulation deliberately uses centered strikes and aims relative to the flag. The pictures sample camera paths and cannot rule out every obstructed recovery view.
 - Each hole has a separate scene. The repeated landmarks, distant greens and valley around 13 are lightweight scenery. The tram ride and water connections are suggested by the flyovers. The solid detailed trees along the playing corridor are the collision trees. The deck and coaches at The Trestle can deflect shots. The distant forest, wildlife, waterfall and tram have no effect on shots or wind.
 - The December 23 recovery checks used the laptop build and isolated local data. Staging and production are separate releases.
