@@ -571,10 +571,11 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
       await syncRankedCheckpoints(course, game, { request: workerRequest, storage })
     }
   }
-  assert.deepEqual(postedIndices, [0, 1, 2, 3, 4, 5, 6, 7, 8])
-  assert.equal(game.ackedHoles, 9)
+  // The last stroke sends the full transcript, never two racing requests.
+  assert.deepEqual(postedIndices, [0, 1, 2, 3, 4, 5, 6, 7])
+  assert.equal(game.ackedHoles, 8)
   const resumedCheck = await workerRequest('stock/start', { resume: true })
-  assert.equal(resumedCheck.completedHoles, 9)
+  assert.equal(resumedCheck.completedHoles, 8)
 
   // H8: Malformed HTTP 200 `{}` AND inconsistent finish (wrong player / impossible score 999)
   // must NOT clear local save
@@ -600,8 +601,19 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   )
   assert.equal(savedRanked('stock', { storage })?.ticket, game.ticket)
 
-  // Valid finish clears exact ticket
-  const finishRes = await submitRankedFinish(course, game, 108, { request: workerRequest, storage })
+  // The worker has already posted the total, but the response gets lost.
+  await workerRequest('stock/finish', { ticket: game.ticket, shots: game.shots, score: 108 })
+  const beforeReload = savedRanked('stock', { storage })
+  assert.equal(beforeReload.stage, 'finished')
+  const board = await workerRequest('stock')
+  assert.equal(board.activeRound, null)
+  assert.equal(pruneStaleBoardSave('stock', board, beforeReload, { storage }), false)
+  const restored = await executeRankedResume('stock', {
+    storage, expectedPlayer: game.player, request: () => assert.fail('must confirm via /finish'),
+  })
+  assert.equal(restored.game.round.stage, 'finished')
+  assert.equal(restored.game.ticket, game.ticket)
+  const finishRes = await submitRankedFinish(course, restored.game, 108, { request: workerRequest, storage })
   assert.equal(finishRes.score, 108)
   assert.equal(savedRanked('stock', { storage }), null)
 
@@ -611,7 +623,7 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   const finRaceGame = {
     ...startedFinRace,
     player: 'QueueTester',
-    shots: Array(9 * 12).fill(bump),
+    shots: Array(8 * 12).fill(bump),
     ackedHoles: 0,
   }
   saveRanked(finRaceGame, { storage })
@@ -629,6 +641,7 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
       }),
   })
   // Simulate finish succeeding while the delayed checkpoint is in flight
+  finRaceGame.shots.push(...Array(12).fill(bump))
   const directFinish = await workerRequest('stock/finish', {
     ticket: finRaceGame.ticket,
     shots: finRaceGame.shots,
@@ -1186,4 +1199,71 @@ test('Resume recovers a committed replacement after a dropped response without m
   assert.equal(saveRanked(old, { storage }), false)
   assert.equal(savedRanked('back', { storage, player: 'Alex' }).ticket, 'new')
   assert.equal(savedRanked('back', { storage, player: 'Sam' }).ticket, 'other')
+})
+
+test('only confirmed split scores for this route and stroke history can clear a finished card', async () => {
+  const course = rankedCourses.get('full')
+  const storage = memoryStorage()
+  const game = {
+    id: 'full', player: 'TurnTester', ticket: 'turn-test', ackedHoles: 8,
+    winds: Array(18).fill({ mph: 0, heading: 0 }), shots: Array(9 * 12).fill(bump),
+  }
+  const front = { id: 'tideline', strokes: 108, rank: 3, score: 94, improved: false }
+  const back = { id: 'back', strokes: 108, rank: 2, score: 108, improved: true }
+  const checkpoint = {
+    name: game.player, rows: [], counts: [],
+    checkpoint: { acknowledged: true, index: 8, completedHoles: 9, holes: 18 },
+  }
+  const sync = (splits) => syncRankedCheckpoints(course, game, { storage, request: async () => ({ ...checkpoint, splits }) })
+  assert.ok(saveRanked(game, { storage }))
+  await assert.rejects(sync({ front: { ...front, id: 'timberfall' } }), { code: 'malformed' })
+  await assert.rejects(sync({ front: { ...front, strokes: 107 } }), { code: 'malformed' })
+  assert.equal(game.ackedHoles, 8)
+  assert.equal(game.splits, undefined)
+  await sync({ front })
+  assert.equal(game.ackedHoles, 9)
+  assert.deepEqual(game.splits.front, front)
+  game.shots.push(...Array(9 * 12).fill(bump))
+  assert.ok(saveRanked(game, { storage }))
+  const finish = (splits) => submitRankedFinish(course, game, 216, {
+    storage, request: async () => ({ name: game.player, score: 202, rank: 4, improved: false, splits }),
+  })
+  for (const data of [
+    undefined,
+    { front },
+    { front, back: { ...back, rank: 0 } },
+    { front, back: { ...back, score: 109 } },
+    { front: { ...front, improved: true }, back },
+  ]) {
+    await assert.rejects(finish(data), { code: 'malformed' })
+    assert.equal(savedRanked('full', { storage }).ticket, game.ticket)
+  }
+  const report = await finish({ front, back })
+  assert.equal(report.score, 202)
+  assert.equal(report.splits.back.improved, true)
+  assert.equal(savedRanked('full', { storage }), null)
+})
+
+test('a stale or unauthenticated finish reply cannot erase a different player’s pending score', async () => {
+  const storage = memoryStorage()
+  const game = {
+    id: 'stock', player: 'Owner', ticket: 'stale-ticket',
+    winds: Array(9).fill({ mph: 0, heading: 0 }), shots: Array(9 * 12).fill(bump),
+  }
+  assert.ok(saveRanked(game, { storage }))
+  const expire = async (name, changePlayer = false) => {
+    await assert.rejects(submitRankedFinish(rankedCourses.get('stock'), game, 108, {
+      storage, request: async () => {
+        if (changePlayer) writePlayerToken('d'.repeat(64), storage)
+        throw new ApiError('Expired', { status: 409, code: 'expired', kind: 'expired', data: { name } })
+      },
+    }), { code: 'expired' })
+  }
+  await expire('Other')
+  await expire(undefined)
+  await expire('Owner', true)
+  assert.equal(savedRanked('stock', { storage }).ticket, game.ticket)
+  await expire('Owner')
+  assert.equal(savedRanked('stock', { storage }), null)
+  resetTokenMemory()
 })

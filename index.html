@@ -113,8 +113,9 @@
             <h2 id="boardTitle">Leaderboard</h2>
             <button id="boardClose" aria-label="Close">×</button>
           </div>
-          <div id="boardCourses" aria-label="Ranked courses"></div>
+          <div id="boardCourses" role="group" aria-label="Ranked courses"></div>
           <section class="board-paper">
+            <div id="boardFormats" role="group" aria-label="Round format" hidden></div>
             <select id="boardHole" aria-label="Course or hole standings" hidden></select>
             <div id="boardInfo"></div>
             <div id="standings"></div>

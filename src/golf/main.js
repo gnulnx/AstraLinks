@@ -9,6 +9,7 @@ import { rememberShot } from './highlights.js'
 import {
   rankings,
   discardRanked,
+  finishRanked,
   postScore,
   dailyShot,
   topShots,
@@ -87,7 +88,9 @@ function refreshLobby() {
     discard.onclick = saved ? () => confirmDiscard(saved) : null
     if (!saved) return resume.replaceChildren()
     const progress = document.createElement('span')
-    progress.textContent = formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
+    const pending = saved.ticket && saved.stage === 'finished'
+    if (pending) label = 'Confirm score'
+    progress.textContent = pending ? 'Final' : formatHoleProgress(saved.course, saved.round?.hole ?? saved.hole)
     resume.replaceChildren(label + ' ' + saved.course.name + ' ', progress)
   }
   showSave($('soloSave'), savedSolo(), 'Resume')
@@ -646,7 +649,15 @@ function refresh(reset = true) {
 function showCard() {
   const practice = course.practice && !socket && round.players.length === 1
   const daily = ranked?.id === 'daily'
+  // Keep the last green and highlight replay intact. Once they finish, go
+  // straight to the final card rather than asking to finish a second time.
+  if (ranked && !daily && round.stage === 'card' && round.hole === course.holes.length - 1)
+    nextHole(course, round)
   const done = round.stage === 'finished' || practice
+  function viewBoard(id) {
+    leave()
+    openBoard(id)
+  }
   const { wrap, art } = scorecard(course, round)
   if (boardsEnabled && (!done || practice || daily)) holeStandings(wrap, course, round, ranked)
   if (!done && socket && seat === 1) wrap.append(para('Player 1 advances the round.'))
@@ -656,7 +667,7 @@ function showCard() {
     wrap.append(info)
   } else if (done && ranked) {
     round.winds = ranked.winds
-    postScore(wrap, ranked, round)
+    postScore(wrap, ranked, round, viewBoard)
   }
   if (done && round.target) {
     const total = round.players[0].scores.reduce((a, b) => a + b, 0)
@@ -695,13 +706,7 @@ function showCard() {
         ]
   if (done && ranked) {
     const id = ranked.id
-    actions.unshift([
-      'Leaderboard',
-      () => {
-        leave()
-        openBoard(id)
-      },
-    ])
+    actions.unshift(['Leaderboard', () => viewBoard(id)])
   }
   if (practice) {
     actions.unshift([
@@ -1052,9 +1057,15 @@ function strike(input, now, commitment = null) {
   if (shot) {
     if (ranked) {
       ranked.shots.push(input)
-      saveRankedRound()
-      // H1: Checkpoint completed holes immediately, decoupled from scorecard leaderboard UI.
-      if (round.stage === 'card') syncRankedCheckpoints(course, ranked).catch(() => {})
+      const saved = saveRankedRound()
+      if (round.stage === 'card') {
+        if (round.hole === course.holes.length - 1) {
+          ranked.finishSaved = saved
+          finishRanked(ranked, round).then(refreshIfInLobby, () => {})
+        } else {
+          syncRankedCheckpoints(course, ranked).catch(() => {})
+        }
+      }
     } else if (isSoloRound()) saveSolo(course, round)
     flight = { shot, start: now }
     refresh(false)
@@ -1172,6 +1183,7 @@ function isSoloRound() {
   return round && !ranked && !socket && !course.practice && round.players.length === 1
 }
 function saveRankedRound() {
+  if (ranked._finished) return false
   // Once claimed, a ticket removed by another tab must stay gone.
   const saved = saveRanked(ranked, { requireExisting: hasRankedSave })
   if (saved) hasRankedSave = true
@@ -1182,8 +1194,13 @@ function exitText() {
   if (ranked?.id === 'daily') return 'Your Daily Hole progress is saved on the server. Resume from Daily Hole before midnight UTC.'
   if (ranked) {
     if (!ranked.shots?.length) {
-      return 'No strokes recorded yet. You can resume this ranked round or start a new one from the clubhouse.'
+      return 'No strokes recorded yet. Choose this course and format in Play Ranked to resume, start over or discard.'
     }
+    if (ranked._finished) return 'Your score is on the leaderboard.'
+    if (ranked._finishAttempt)
+      return ranked.finishSaved === false
+        ? 'This browser couldn’t save your last swing. Stay to confirm your score before leaving.'
+        : 'Your score is awaiting confirmation. You can confirm it from the clubhouse.'
     const localSaved = saveRankedRound()
     const acked = ranked.ackedHoles || 0
     const warnSuffix = ranked.storageWarning ? ' ' + ranked.storageWarning : ''
@@ -1238,9 +1255,9 @@ $('resumeRanked').onclick = async () => {
   if (!saved) return refreshLobby()
   const gen = ++launchGeneration
   $('resumeRanked').disabled = true
-  $('message').textContent = 'Resuming ranked round…'
+  $('message').textContent = saved.stage === 'finished' ? 'Checking your score…' : 'Resuming ranked round…'
   try {
-    const resumed = await openBoard.resume(saved.id, () => gen === launchGeneration)
+    const resumed = await openBoard.resume(saved, () => gen === launchGeneration)
     if (resumed) $('message').textContent = ''
     else if (gen === launchGeneration) $('message').textContent = 'Round changed. Try Resume again.'
   } catch (err) {
