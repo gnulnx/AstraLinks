@@ -1,0 +1,357 @@
+/* Keep the compact Courses carousel and its controls for Quick Play and LAN. */
+#chooser:not(.ranked) {
+  & :is(.course-summary, .course-description, #courseArrows, .course-actions) { display: contents; }
+  & :is(.ranked-brand, #rankedRegion, #rankedBenefit, #rankedTeeOff) { display: none; }
+}
+#chooser.ranked {
+  --gutter: max(clamp(21px, 5.2vw, 102px), env(safe-area-inset-left), env(safe-area-inset-right));
+  --top: max(12px, env(safe-area-inset-top));
+  --bottom: max(5.8dvh, 30px, env(safe-area-inset-bottom));
+  --header: 68px;
+  --honey: #ffd360;
+  --milk: #fff8dc;
+  --night: #062d32;
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #031d24;
+  overscroll-behavior: contain;
+  &::backdrop {
+    background: #031d24;
+    backdrop-filter: none;
+  }
+  & button {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    text-transform: uppercase;
+    color: var(--milk);
+    font: 700 18px var(--title);
+    letter-spacing: .055em;
+    text-shadow: 0 1px 5px #001b22;
+  }
+  & button:hover { color: var(--honey); }
+  & .choose-heading,
+  & #courseDots {
+    position: absolute;
+    top: var(--top);
+    height: var(--header);
+    z-index: 1;
+    gap: 21px;
+    padding: 0;
+    align-items: center;
+  }
+  & .choose-heading {
+    left: var(--gutter);
+    text-transform: uppercase;
+    white-space: nowrap;
+    text-shadow: 0 1px 5px #001b22;
+  }
+  & #closeChoices {
+    order: -1;
+    width: auto;
+    height: 44px;
+    padding: 0 13px;
+    border: 1px solid #fff9;
+    transform: skewX(-7deg);
+    background: #04222980;
+    color: var(--milk);
+    font: 700 17px var(--title);
+  }
+  & #closeChoices:hover { color: var(--honey); border-color: currentColor; }
+  & .ranked-brand {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font: 600 17px Barlow, sans-serif;
+    letter-spacing: .13em;
+  }
+  & .ranked-brand b { font-size: 30px; color: var(--honey); }
+  & #chooseTitle {
+    border-left: 1px solid #fffc;
+    padding-left: 21px;
+    color: var(--honey);
+    font: italic 800 20px/1 var(--title);
+    letter-spacing: .04em;
+  }
+  & #courseDots {
+    right: var(--gutter);
+    gap: clamp(14px, 2.5vw, 32px);
+    overflow: visible;
+  }
+  & #courseDots button {
+    min-height: 44px;
+    max-width: none;
+    border-bottom: 3px solid transparent;
+  }
+  & #courseDots button[aria-current=true] { color: var(--honey); border-color: currentColor; }
+  & #carousel { display: block; position: static; margin: 0; height: 100%; }
+  & #poster {
+    justify-content: flex-end;
+    align-items: stretch;
+    aspect-ratio: auto;
+    height: 100%;
+    max-height: none;
+    min-height: 0;
+    padding: 0 var(--gutter) var(--bottom);
+    text-shadow: 0 3px 16px #00171d99;
+    border: 0;
+    background-position: center;
+    outline: none;
+    cursor: default;
+  }
+  & #rankedView {
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0;
+  }
+  & #rankedView.ready { opacity: 1; transition: opacity .35s; }
+  & #poster::before {
+    background:
+      linear-gradient(180deg, #00191edb, transparent 20%),
+      linear-gradient(0deg, #031c24 1%, #04242aea 10%, #0321279e 28%, transparent 60%),
+      radial-gradient(ellipse at left bottom, #01212ada 0%, #021e264f 36%, transparent 70%);
+  }
+  & .course-summary,
+  & #courseArrows,
+  & .course-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  & #rankedRegion,
+  & #courseStats {
+    font: 15px var(--mono);
+    letter-spacing: .055em;
+    text-transform: uppercase;
+  }
+  & #rankedRegion {
+    color: var(--honey);
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    letter-spacing: .12em;
+  }
+  & #rankedRegion::before {
+    content: '';
+    width: 42px;
+    height: 3px;
+    background: currentColor;
+  }
+  & #courseTitle {
+    display: block;
+    max-width: none;
+    white-space: nowrap;
+    font: italic 800 clamp(62px, 7.2vw, 165px)/.98 var(--title);
+    letter-spacing: -.01em;
+    margin: 10px 0 18px -3px;
+  }
+  & #courseArrows { gap: 16px; margin-bottom: 20px; }
+  & #coursePosition {
+    position: static;
+    padding: 0;
+    background: none;
+    color: inherit;
+    font: 16px var(--mono);
+  }
+  & :is(#previous, #next) {
+    position: static;
+    width: 50px;
+    height: 50px;
+    padding-bottom: 4px;
+    background: #04222980;
+    border: 1px solid #fff9;
+    color: inherit;
+    transform: skewX(-7deg);
+    font: 700 38px/.8 var(--title);
+  }
+  & :is(#previous, #next):hover { color: var(--honey); border-color: currentColor; }
+  & .course-actions {
+    border-top: 1px solid #fffc;
+    margin-top: 4.4dvh;
+    padding-top: 3.3dvh;
+    gap: 18px;
+  }
+  & #courseRoutes {
+    margin: 0;
+    width: auto;
+    gap: 7px;
+  }
+  & #courseRoutes button,
+  & #rankedTeeOff {
+    transform: skewX(-7deg);
+    font: italic 800 23px/1 var(--title);
+    min-height: 54px;
+    min-width: clamp(104px, 9.1vw, 184px);
+    color: var(--milk);
+    padding: 0 6px;
+    border: 1px solid #fff8dc8c;
+    background: #0a3439a6;
+    letter-spacing: .03em;
+    text-shadow: none;
+  }
+  & #courseRoutes button:hover { border-color: var(--milk); background: #14514c; }
+  & #courseRoutes button[aria-pressed=true] {
+    border: 2px solid var(--honey);
+    color: var(--honey);
+    background: #10494bd9;
+    box-shadow: inset 0 -4px var(--honey);
+  }
+  & #rankedBenefit {
+    margin: 0 auto;
+    font: 600 18px/1.22 Barlow, sans-serif;
+    max-width: 28vw;
+    text-align: center;
+    text-wrap: balance;
+  }
+  & #rankedTeeOff {
+    background: var(--honey);
+    color: var(--night);
+    border: none;
+    border-bottom: 4px solid #dd973e;
+    min-width: clamp(210px, 20vw, 370px);
+    font-size: 25px;
+    white-space: nowrap;
+  }
+  & #rankedTeeOff:hover { background: #fff2ba; }
+}
+@media (max-width: 1020px), (max-height: 540px) {
+  #chooser.ranked {
+    --header: 52px;
+    & .choose-heading { gap: 12px; }
+    & .ranked-brand { gap: 8px; font-size: 14px; }
+    & #chooseTitle { padding-left: 12px; font-size: 17px; }
+    & #courseDots { gap: 16px; }
+    & #courseDots button { font-size: 16px; letter-spacing: .025em; }
+    & .course-actions { gap: 13px; }
+    & #courseRoutes button { min-width: 86px; font-size: 19px; }
+    & #rankedTeeOff { min-width: 175px; font-size: 21px; }
+    & #rankedBenefit { font-size: 16px; max-width: none; }
+    & #courseTitle { font-size: clamp(46px, 7.2vw, 72px); }
+    & #courseStats, & #rankedRegion { font-size: 13px; }
+  }
+}
+@media (max-height: 540px) {
+  #chooser.ranked {
+    --top: max(4px, env(safe-area-inset-top));
+    --bottom: max(17px, env(safe-area-inset-bottom));
+    & #courseTitle { font-size: 48px; margin: 5px 0 9px; }
+    & #courseStats, & #rankedRegion { font-size: 12px; }
+    & #courseArrows { margin-bottom: 8px; gap: 10px; }
+    & :is(#previous, #next) { width: 44px; height: 44px; }
+    & .course-actions { margin-top: 14px; padding-top: 12px; gap: 8px; }
+    & #courseRoutes button, & #rankedTeeOff { min-height: 44px; }
+    & #courseRoutes button { min-width: 78px; }
+    & #rankedTeeOff { min-width: 160px; font-size: 19px; }
+    & #rankedBenefit { font-size: 14px; }
+  }
+}
+@media (max-width: 810px) and (orientation: landscape) {
+  #chooser.ranked {
+    & .ranked-brand { display: none; }
+    & #chooseTitle { padding: 0; border: 0; }
+    & #courseDots { gap: 12px; }
+    & #courseDots button { font-size: 14px; }
+    & #courseTitle { font-size: 7vw; }
+    & #courseArrows { gap: 8px; }
+  }
+}
+@media (max-width: 665px) and (orientation: landscape) {
+  #chooser.ranked {
+    --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
+    & #coursePosition { display: none; }
+    & #courseTitle { font-size: 6.8vw; }
+    & #courseRoutes { gap: 4px; }
+    & #courseRoutes button { font-size: 16px; min-width: 65px; }
+    & #rankedTeeOff { font-size: 17px; min-width: 143px; }
+    & #rankedBenefit { font-size: 13px; }
+  }
+}
+@media (max-width: 525px) and (orientation: landscape) {
+  #chooser.ranked {
+    --gutter: max(12px, env(safe-area-inset-left), env(safe-area-inset-right));
+    & #courseDots { gap: 8px; }
+    & #courseDots button { font-size: 13px; }
+    & #closeChoices { font-size: 15px; padding: 0 8px; }
+    & #courseRoutes button { min-width: 60px; padding: 0 4px; }
+    & #rankedTeeOff { min-width: 134px; font-size: 16px; }
+    & #rankedBenefit { font-size: 12px; }
+  }
+}
+@media (max-width: 740px) and (orientation: portrait) {
+  #chooser.ranked {
+    --bottom: max(24px, env(safe-area-inset-bottom));
+    & .choose-heading {
+      right: var(--gutter);
+      gap: 10px;
+      justify-content: space-between;
+    }
+    & .ranked-brand { gap: 7px; letter-spacing: .11em; }
+    & #closeChoices { font-size: 15px; padding: 0 10px; }
+    & #courseDots {
+      top: calc(var(--top) + var(--header));
+      left: var(--gutter);
+      justify-content: space-between;
+      gap: 0;
+    }
+    & #courseDots button { font-size: 15px; letter-spacing: 0; }
+    & #courseArrows {
+      position: absolute;
+      inset: 40% 12px auto;
+      margin: 0;
+      pointer-events: none;
+    }
+    & :is(#previous, #next) { width: 44px; height: 44px; pointer-events: auto; }
+    & #coursePosition { display: none; }
+    & #courseTitle { font-size: 11.4vw; margin: 9px 0 10px; }
+    & #rankedRegion, & #courseStats { font-size: 12px; }
+    & #rankedRegion::before { width: 20px; }
+    & .course-actions { flex-direction: column; margin-top: 18px; padding-top: 18px; gap: 12px; }
+    & #courseRoutes, & #rankedTeeOff { width: 100%; }
+    & #courseRoutes button { min-width: auto; min-height: 45px; }
+    & #rankedBenefit { font-size: 15px; }
+    & #poster::before {
+      background:
+        linear-gradient(180deg, #031c24ed, transparent 26%),
+        linear-gradient(0deg, #031c24 4%, #05252aee 21%, #05252a99 40%, transparent 65%);
+    }
+  }
+}
+@media (max-width: 375px) {
+  #chooser.ranked {
+    & #courseDots button { font-size: 13px; }
+    & #courseStats, & #rankedRegion { font-size: 11px; }
+    & #rankedBenefit { font-size: 14px; }
+    & .course-actions { gap: 9px; }
+    & #courseRoutes button { font-size: 18px; }
+    & .ranked-brand { font-size: 13px; }
+    & .choose-heading { gap: 5px; }
+    & #chooseTitle { font-size: 16px; padding-left: 8px; }
+    & #closeChoices { padding: 0 7px; }
+  }
+}
+@media (max-width: 740px) and (orientation: portrait) and (max-height: 650px) {
+  #chooser.ranked {
+    --bottom: max(14px, env(safe-area-inset-bottom));
+    & #courseArrows { top: 33%; }
+    & .course-actions { margin-top: 10px; padding-top: 10px; }
+    & #rankedTeeOff { min-height: 44px; }
+  }
+}
+@media (orientation: portrait) and (max-height: 460px) {
+  #chooser.ranked {
+    & #courseArrows { top: 28%; }
+    & #courseTitle { font-size: 9.5vw; margin: 3px 0 4px; }
+    & .course-actions { gap: 7px; }
+  }
+}

@@ -151,6 +151,7 @@
         </dialog>
         <dialog id="chooser" aria-labelledby="chooseTitle">
           <div class="choose-heading">
+            <span class="ranked-brand" aria-hidden="true"><b>✳</b> AstraLinks</span>
             <h2 id="chooseTitle"></h2>
             <button id="openLab" hidden>Putting lab</button>
             <select id="courseMode" aria-label="Play mode">
@@ -167,13 +168,24 @@
           <div id="carousel" aria-label="Course carousel">
             <button id="previous" aria-label="Previous course">‹</button>
             <div id="poster" role="group" tabindex="-1" aria-labelledby="courseTitle" aria-describedby="courseStats">
-              <span id="coursePosition"></span>
-              <strong id="courseTitle" aria-live="polite"></strong>
-              <span id="courseStats"></span>
-              <div id="courseRoutes" class="route-options" role="group" aria-label="Select round"></div>
+              <div class="course-summary">
+                <div class="course-description">
+                  <span id="rankedRegion"></span>
+                  <strong id="courseTitle" aria-live="polite"></strong>
+                  <span id="courseStats"></span>
+                </div>
+                <div id="courseArrows">
+                  <span id="coursePosition"></span>
+                </div>
+              </div>
+              <div class="course-actions">
+                <div id="courseRoutes" class="route-options" role="group" aria-label="Select round"></div>
+                <span id="rankedBenefit"></span>
+                <button id="rankedTeeOff" aria-describedby="rankedBenefit"></button>
+              </div>
             </div>
             <button id="next" aria-label="Next course">›</button>
-            <div id="courseDots"></div>
+            <div id="courseDots" role="group" aria-label="Courses"></div>
           </div>
           <div id="choices"></div>
         </dialog>
