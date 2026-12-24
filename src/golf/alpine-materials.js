@@ -1,3 +1,4 @@
+import { sceneTexture } from './scene-texture.js'
 import * as T from 'three'
 import { addMesh, geometry, random, TAU } from './geometry.js'
 import { grain } from './cove-water.js'
@@ -65,7 +66,7 @@ export function lake(world, clock, spillway) {
 }
 
 export function outcrops(world, number) {
-  const texture = new T.TextureLoader().load('/golf/limestone.webp')
+  const texture = sceneTexture('/golf/limestone.webp', '#7a8186')
   texture.wrapS = texture.wrapT = T.MirroredRepeatWrapping
   texture.anisotropy = 4
   const pos = [],

@@ -1,3 +1,4 @@
+import { sceneTexture } from './scene-texture.js'
 import { track, coach, trainAt, flyoverTrainMs } from './rail.js'
 import { cascade } from './cascade.js'
 import { Reflector } from 'three/addons/objects/Reflector.js'
@@ -458,7 +459,7 @@ function flowers(world, r, ground, uniforms, patches, heather = false) {
       }
     }
   }
-  const map = new T.TextureLoader().load('/golf/wildflowers.webp')
+  const map = sceneTexture('/golf/wildflowers.webp')
   map.colorSpace = T.SRGBColorSpace
   const mat = new T.MeshBasicMaterial({
     map,

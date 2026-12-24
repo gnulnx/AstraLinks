@@ -1,3 +1,4 @@
+import { sceneTexture } from './scene-texture.js'
 import * as T from 'three'
 import { addMesh, geometry, random, TAU } from './geometry.js'
 import { grain } from './cove-water.js'
@@ -11,7 +12,7 @@ export function skyline(world, plan, clock) {
   const ice = [10, 11, 12, 13].includes(number)
   const view = evening ? 'alpenglow' : mist ? 'morning-pass' : ice ? 'icefield' : 'split-summit'
   const loaded = { value: false }
-  const panorama = new T.TextureLoader().load('/golf/' + view + '.webp', () => {
+  const panorama = sceneTexture('/golf/' + view + '.webp', null, () => {
     loaded.value = true
   })
   const material = new T.ShaderMaterial({
@@ -177,7 +178,7 @@ export function alpineForest(world, terrain, hole, uniforms) {
     const larch = plan.number >= 16 && r() < 0.29 + 0.19 * Math.sin(n * 0.07 + x * 0.047)
     pine(x, height(x, -n) - 0.62, n, h, larch ? 3 : Math.floor(r() * 3))
   }
-  const atlas = new T.TextureLoader().load('/golf/conifers.webp')
+  const atlas = sceneTexture('/golf/conifers.webp')
   atlas.colorSpace = T.SRGBColorSpace
   const mat = new T.MeshBasicMaterial({
     map: atlas,

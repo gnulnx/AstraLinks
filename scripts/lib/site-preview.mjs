@@ -6,8 +6,8 @@ import express from 'express'
 import { makeD1Shim } from './d1-shim.mjs'
 
 // Exercise the built Sites HTML, assets and rankings API without a live database.
-// The hosted UI tests only need reads. Never proxy an unmatched request upstream.
-export async function openSitePreview() {
+// Only the disconnect tests need writes. Never proxy a request upstream.
+export async function openSitePreview({ allowWrites = false } = {}) {
   const root = new URL(process.env.ASTRALINKS_SITE_BUILD === '1' ? '../../dist/' : '../../dist-site/', import.meta.url)
   const { default: worker } = await import(new URL('server/index.js', root))
   const db = new DatabaseSync(':memory:')
@@ -17,9 +17,11 @@ export async function openSitePreview() {
   const DB = makeD1Shim(db)
   const app = express()
   app.use(express.static(fileURLToPath(new URL('client/', root)), { index: false }))
+  if (allowWrites) app.use('/api/rankings', express.raw({ type: 'application/json', limit: '32kb' }))
   app.use(async (req, res) => {
-    if (req.method !== 'GET') return res.sendStatus(405)
-    const response = await worker.fetch(new Request(url + req.originalUrl), { DB })
+    if (req.method !== 'GET' && !(allowWrites && req.method === 'POST')) return res.sendStatus(405)
+    const request = new Request(url + req.originalUrl, { method: req.method, headers: req.headers, body: req.body })
+    const response = await worker.fetch(request, { DB })
     res.status(response.status).set(Object.fromEntries(response.headers)).send(await response.text())
   })
   const server = app.listen(0, '127.0.0.1')

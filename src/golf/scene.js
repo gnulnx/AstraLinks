@@ -1,3 +1,4 @@
+import { loadScenery, sceneTexture } from './scene-texture.js'
 import * as T from 'three'
 import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
@@ -111,10 +112,10 @@ export function createScene(canvas, readHud) {
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.045,3200)
   scene.background=new T.Color('#b7d4da')
   scene.fog=new T.FogExp2('#b7d0cc',.0013)
-  let sky,disposed=false
+  let sky,cancelSky
   function loadLinksSky() {
-    new HDRLoader().load('/golf/links-sky.hdr', texture=>{
-      if (disposed) {texture.dispose();return}
+    cancelSky = loadScenery((loaded, failed) =>
+      new HDRLoader().load('/golf/links-sky.hdr', loaded, undefined, failed), texture=>{
       sky=texture; texture.mapping=T.EquirectangularReflectionMapping
       scene.background=texture; scene.backgroundIntensity=.69; scene.backgroundRotation.y=2.8
     })
@@ -128,7 +129,7 @@ export function createScene(canvas, readHud) {
   Object.assign(sun.shadow.camera,{left:-128,right:128,bottom:-85,top:85,near:1,far:420})
   sun.shadow.bias=-.0002
   scene.add(sun.target)
-  const grass=new T.TextureLoader().load('/golf/grass.jpg')
+  const grass=sceneTexture('/golf/grass.jpg', '#686868')
   grass.wrapS=grass.wrapT=T.RepeatWrapping; grass.anisotropy=8
   const treeMaterials = []
   const shade=canvasTexture(64,64,ctx=>{
@@ -769,8 +770,8 @@ export function createScene(canvas, readHud) {
     }
   }
   return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,elevationAt:(p)=>height(p.x,p.z),dispose(){
-    disposed=true;canvas.removeEventListener('webglcontextrestored', onContextRestored)
-    sun.shadow.dispose();clearWorld();sky?.dispose();grass.dispose()
+    canvas.removeEventListener('webglcontextrestored', onContextRestored)
+    sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()
     scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});ballMap.dispose();renderer.dispose()
   }}
