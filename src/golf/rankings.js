@@ -145,6 +145,7 @@ export function isValidStartGame(
   // H8: An explicit replacement MUST return a brand-new ticket, never the discarded ticket.
   if (discardTicket && game.ticket === discardTicket) return false
   if (expectedCourseId && game.id !== expectedCourseId) return false
+  if (game.splits && (!resume || !game.shots?.length || !splitBoards(game.id))) return false
   // H8: A fresh start or replacement (!resume) MUST have zero pre-existing progress.
   if (!resume) {
     if ((game.completedHoles ?? 0) !== 0) return false
@@ -171,6 +172,7 @@ export function isValidStartGame(
     if (game.shots.length > 0) {
       const replayed = replayRankedProgress(course, game.winds, game.shots)
       if (!replayed || replayed.completedHoleShots.length !== expectedCompleted) return false
+      if (game.splits && !validSplits(game.id, game.splits, replayed.round.players[0].scores, false)) return false
     } else if (expectedCompleted !== 0) {
       return false
     }
@@ -482,6 +484,7 @@ export async function executeRankedResume(
     request = api,
     storage,
     expectedPlayer = null,
+    activeTicket = null,
     isCurrent = () => true,
   } = {},
 ) {
@@ -491,7 +494,7 @@ export async function executeRankedResume(
   const preSlots = rankedSlotTickets(courseId, { storage })
   const preLocal = savedRanked(courseId, { storage, player: expectedPlayer })
   const preTicket = preLocal?.ticket || null
-  if (preLocal?.stage === 'finished') {
+  if (preLocal?.stage === 'finished' && (!activeTicket || activeTicket === preTicket)) {
     // A successful finish ends the active ticket, so /start would return
     // "expired" after a dropped acknowledgement. Re-submit the *same* shots
     // with /finish instead. Only the authenticated owner can confirm them.
@@ -739,7 +742,7 @@ export function rankings(menu, start, practice, confirmDiscard) {
 
   function roundStatus(info) {
     if (!info) return ''
-    return info.finished ? info.label : 'Ranked round in progress · ' + info.label
+    return info.finished ? info.label : 'Saved · ' + info.label
   }
 
   function applyResumableUI(info, message = '') {
@@ -1031,7 +1034,9 @@ export function rankings(menu, start, practice, confirmDiscard) {
       const route = official.get(capturedCourseId)
       if (resume && capturedCourseId !== 'daily') {
         const isCurrent = () => version === revision && id === capturedCourseId && dialog.open
-        const result = await executeRankedResume(capturedCourseId, { expectedPlayer: capturedPlayer, isCurrent })
+        const result = await executeRankedResume(capturedCourseId, {
+          expectedPlayer: capturedPlayer, activeTicket: resumableInfo?.ticket, isCurrent,
+        })
         if (!isCurrent()) return
         if (!result) {
           status.textContent = 'Round changed. Reopen the leaderboard to resume.'
@@ -1149,6 +1154,10 @@ export function postScore(wrap, game, round, openBoard) {
         ...row, label: formats.get(row.id)?.label || 'Round',
       })), { openBoard })
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'expired' && game.player && err.player === game.player) {
+        card.pending('This round has expired. Check the leaderboard for your posted scores.')
+        return
+      }
       const message = err.player && game.player && err.player !== game.player
         ? 'Sign in as ' + game.player + ' to confirm this score.'
         : 'Score unconfirmed. ' + err.message

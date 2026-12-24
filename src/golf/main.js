@@ -752,7 +752,15 @@ function showCard() {
   )
   modal.classList.replace('club-dialog', 'score-sheet')
   $('modalHead').style.setProperty('--scenery', 'url("' + art + '")')
-  if (done || !socket || seat === 0) $('modalActions').firstElementChild.classList.add('primary')
+  if (done || !socket || seat === 0) {
+    const primary = $('modalActions').firstElementChild
+    primary.classList.add('primary')
+    if (ranked && !daily) {
+      // A long card can autofocus Share below the fold, hiding the results.
+      primary.focus({ preventScroll: true })
+      modal.scrollTop = 0
+    }
+  }
 }
 function sync() {
   refresh()
@@ -1208,12 +1216,11 @@ function exitText() {
     const warnSuffix = ranked.storageWarning ? ' ' + ranked.storageWarning : ''
     if (localSaved && acked > 0) {
       return (
-        'Your ranked round is saved on this device and ' +
+        (ranked.splits?.front ? 'Your Front 9 is on the leaderboard. ' : '') +
+        'Saved on this device. ' +
         acked +
-        (acked === 1 ? ' completed hole is' : ' completed holes are') +
-        ' saved on the server. Resume from the clubhouse or leaderboard to finish all ' +
-        course.holes.length +
-        ' holes and post your total.' +
+        (acked === 1 ? ' hole verified.' : ' holes verified.') +
+        ' Resume from the clubhouse or leaderboard to post your total.' +
         warnSuffix
       )
     }

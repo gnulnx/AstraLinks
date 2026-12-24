@@ -1267,3 +1267,17 @@ test('a stale or unauthenticated finish reply cannot erase a different player’
   assert.equal(savedRanked('stock', { storage }), null)
   resetTokenMemory()
 })
+
+test('a newer active ticket on the board takes precedence over an old finished card', async () => {
+  const storage = memoryStorage()
+  const winds = Array(9).fill({ heading: 0, mph: 0 })
+  const old = { id: 'stock', ticket: 'old', player: 'SamePlayer', winds, shots: Array(108).fill(bump) }
+  assert.ok(saveRanked(old, { storage }))
+  const resumed = await executeRankedResume('stock', {
+    storage, expectedPlayer: old.player, activeTicket: 'next',
+    request: async () => ({ id: 'stock', name: old.player, ticket: 'next', winds, completedHoles: 1, shots: Array(12).fill(bump) }),
+  })
+  assert.equal(resumed.game.ticket, 'next')
+  assert.equal(resumed.game.round.hole, 1)
+  assert.equal(savedRanked('stock', { storage }).ticket, 'next')
+})

@@ -65,6 +65,16 @@ export async function checkRankedCards(page, { url, dropNextReply }) {
   await page.getByRole('button', { name: 'Next hole' }).tap()
   await page.waitForSelector('#swing:enabled')
   assert.match(await page.textContent('#holeStats'), /HOLE 10/)
+  await page.tap('#exitGame')
+  assert.match(await page.textContent('#modalBody'), /Front 9 is on the leaderboard/)
+  await page.locator('#modal').getByRole('button', { name: 'Clubhouse' }).tap()
+  const portrait = page.viewportSize()
+  await page.setViewportSize({ width: 568, height: 320 })
+  await page.tap('#rankings')
+  await page.waitForSelector('#rankAbandon')
+  await checkControls(page, '#boardClose #boardCourses>button #boardFormats>button #boardHole #rankStart #rankDiscard #rankAbandon #backup')
+  await page.tap('#boardClose')
+  await page.setViewportSize(portrait)
   console.log('Front 9 posted at the turn without leaving All 18')
 
   // Only /finish should be in flight for the final shot. Break the connection
@@ -81,6 +91,7 @@ export async function checkRankedCards(page, { url, dropNextReply }) {
   await page.reload()
   await page.locator('#resumeRanked').filter({ hasText: 'Confirm score' }).waitFor()
   await page.tap('#rankings')
+  await page.tap('#boardFormats button[value=full]')
   await page.locator('#rankStart').filter({ hasText: 'Confirm score' }).waitFor()
   await page.tap('#boardClose')
   await page.tap('#resumeRanked')
@@ -88,6 +99,8 @@ export async function checkRankedCards(page, { url, dropNextReply }) {
   assert.deepEqual(posts, ['/api/rankings/full/finish', '/api/rankings/full/finish'])
   assert.deepEqual(await page.locator('.ranked-result').evaluateAll((els) => els.map((e) => e.value)),
     ['tideline', 'back', 'full'])
+  await checkControls(page, '.ranked-result #modalActions>button')
+  await page.setViewportSize({ width: 568, height: 320 })
   await checkControls(page, '.ranked-result #modalActions>button')
   await page.tap('.ranked-result[value=back]')
   await page.waitForSelector('#rankStart')
