@@ -8,6 +8,7 @@ import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js
 import { shotEffects } from './shot-effects.js'
 import { surfaceImpacts } from './surface-impacts.js'
 import { trainClock } from './rail.js'
+import { playerFlyover } from './flyover.js'
 import { surfaceDetail } from './surface-detail.js'
 import { buildLinksGround, linksBounds } from './ground-mesh.js'
 import { isNarrows } from './narrows.js'
@@ -163,7 +164,8 @@ export function createScene(canvas, readHud, renderGuard) {
     const dot=addMesh(aimDots,new T.CircleGeometry(.045+i*.011,14),dotMat,0,0,-1.45-i*.85)
     dot.rotation.x=-Math.PI/2
   }
-  let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
+  let scout, teeTour
+  let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, previousTime, previousMode, addressView=0, snap=true
   let chipCamera, chipView, impacts, detail, currentHole, train
   let teeHud
   let featureHole = false
@@ -180,7 +182,6 @@ export function createScene(canvas, readHud, renderGuard) {
   }
   canvas.addEventListener('webglcontextrestored', onContextRestored)
   const desired=V(0,0,0), look=V(0,0,0), focus=V(0,0,0)
-  const coursePoint = V(0, 0, 0), courseDirection = V(0, 0, 0)
   // M1: Explicitly invalidate shadows on aim changes and guarantee a settled refresh.
   function markShadowDirty(settleMs = 0) {
     shadowDirty = true
@@ -246,7 +247,7 @@ export function createScene(canvas, readHud, renderGuard) {
     currentHole = hole
     train = hole.layout === 'trestle' ? trainClock() : null
     clearWorld(); world=new T.Group();scene.add(world);snap=true
-    previousMode=undefined;addressView=0
+    previousMode=undefined;addressView=0;scout=null
     lastShadowKey=''
     shadowDirty=true
     const terrain = createTerrain(hole)
@@ -259,6 +260,12 @@ export function createScene(canvas, readHud, renderGuard) {
     bay = isNarrows(hole)
     renderShot = shotEffects(world, height)
     const feature=isCoastal(hole)
+    // Tideline's tours start on the tee. Timberfall's art paths can start
+    // hundreds of yards downrange and are reserved for the course cards.
+    teeTour = feature && !pass?.alpine
+      ? pass || ((eye, target, t, aspect) =>
+          courseCamera(eye, target, aspect, height, tee, 0, 'flyover', t, null, tee, bay))
+      : null
     featureHole = feature
     syncShadowConfig()
     const center=pass?hole.pin.z*.5:bay?-190:feature?-90:0
@@ -303,10 +310,6 @@ export function createScene(canvas, readHud, renderGuard) {
     }
     const {tee,pin}=hole
     const path=[tee,...(hole.fairway||[]),pin]
-    const cameraPath = path
-      .map(({ x, z }) => V(x, 0, z))
-      .filter((point, i, points) => !i || point.distanceToSquared(points[i - 1]) > 0)
-    flyoverPath = new T.CatmullRomCurve3(cameraPath)
     const bounds=linksBounds(hole)
     const {xmin,xmax,zmin,zmax}=bounds
     const r=random(331+Math.floor(Math.abs(pin.z)*11+Math.abs(pin.x)*7))
@@ -510,22 +513,7 @@ export function createScene(canvas, readHud, renderGuard) {
       }
     }
   }
-  function flyoverCamera(progress) {
-    // Slow down over the green and frame the hazards from the side of the fairway.
-    const along = Math.sin(clamp(progress, 0, 1) * Math.PI / 2)
-    const descent = T.MathUtils.smoothstep(along, 0.72, 1)
-    flyoverPath.getPointAt(along, coursePoint)
-    flyoverPath.getTangentAt(along, courseDirection)
-    flyoverPath.getPointAt(Math.min(1, along + 35 / flyoverPath.getLength()), look)
-    const side = 28 - 14 * descent
-    const behind = 21 - 4 * descent
-    const x = coursePoint.x - courseDirection.x * behind - courseDirection.z * side
-    const z = coursePoint.z - courseDirection.z * behind + courseDirection.x * side
-    const foreground = Math.max(height(x, z), height(coursePoint.x, coursePoint.z), height(look.x, look.z))
-    desired.set(x, foreground + 48 - 29 * descent, z)
-    look.y = height(look.x, look.z) + 0.6
-  }
-  function render(ball, aim, time, { mode, wind, flyover, shot, fraction, replay, lowView=false, club=2, swingState, spin, awaitingShot=false, elapsed=-1 }) {
+  function render(ball, aim, time, { mode, wind, flyover, postcard=false, shot, fraction, replay, lowView=false, club=2, swingState, spin, awaitingShot=false, elapsed=-1 }) {
     if(!world || !ball)return
     flushQualityAndDpr()
     const width=canvas.clientWidth || 800,heightPx=canvas.clientHeight || 500
@@ -566,10 +554,24 @@ export function createScene(canvas, readHud, renderGuard) {
       }
     }
     aimDots.visible=mode==='aim' && !swingState
-    let fov = 51
-    if(pass && mode==='flyover') fov=pass(desired,look,flyover,camera.aspect)
-    else if (!cove && mode === 'flyover') flyoverCamera(flyover)
-    else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin,pass?.alpine)
+    let fov
+    if (mode === 'flyover' && postcard && pass) {
+      fov = pass(desired, look, flyover, camera.aspect)
+    } else if (mode === 'flyover') {
+      if (!scout || flyover === 0) {
+        if (previousMode === 'aim') {
+          scout = playerFlyover(currentHole, height, ball, camera.position, focus, camera.fov, teeTour)
+        } else {
+          // Editor preview or a tap before the first address frame.
+          const angle = courseCamera(desired, look, camera.aspect, height, ball, aim, 'aim', 0, null, tee, bay, pass?.pin, pass?.alpine)
+          scout = playerFlyover(currentHole, height, ball, desired, look, angle, teeTour)
+        }
+      }
+      fov = scout(desired, look, flyover, camera.aspect)
+    } else {
+      scout = null
+      fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee, bay, pass?.pin, pass?.alpine)
+    }
     if (cove) {
       golferShadow.visible = !renderer.shadowMap.enabled && golfer.body.visible
       ballShadow.visible=h>0 && y<16
@@ -579,7 +581,7 @@ export function createScene(canvas, readHud, renderGuard) {
     // Arc to a three-quarter view with the takeaway, then let the
     // ball pull the eye back on line. Keep a long putt in one frame.
     const smooth=T.MathUtils.smoothstep
-    if(!flight) {
+    if(!flight && mode!=='flyover') {
       const pose=mode==='aim' && (swingState || putt) ? 1 : 0
       addressView=snap ? pose : T.MathUtils.damp(addressView,pose,5.6,dt)
     }

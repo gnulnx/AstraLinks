@@ -51,7 +51,8 @@ If startup fails on `node:sqlite`, check `node --version`, install Node 24 and r
 
 ## Play
 
-- **Swing** with Space or the swing button. Tap to start, again near the gold tick for power and once more at the green line for accuracy. Aim with left and right, change clubs with up and down, fly over the hole with V, and enter full screen with F.
+- **Swing** with Space or the swing button. Tap to start, again near the gold tick for power and once more at the green line for accuracy. Aim with left and right, change clubs with up and down, and enter full screen with F.
+- **Fly over the hole** with V or the flyover button. The camera lifts from your current shot and follows the remaining hole to the green. Tap again or press Escape to return to the same aim and club.
 - **Courses** shows one card per course. Choose Front 9, Back 9, All 18 or Play course to tee off immediately. Quick play is the default. For ranked or friend play, change the mode above the card first. Practice shows one nine at a time.
 - **Quick Play** saves one round on this device. Use Resume in the clubhouse to continue. The first stroke of another solo round replaces the save. Practice, ranked play and private matches keep their own state.
 - **Practice** starts the hole you select immediately. After a round, copy or share your result, or save an illustrated scorecard. Links for Tideline practice and all built-in rounds include the wind conditions and a score to beat. Challenges are unranked. Custom courses are local to this browser and origin. Use the builder’s JSON export to transfer one.
