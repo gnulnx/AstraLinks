@@ -45,6 +45,13 @@ try {
   assert.ok(await page.locator('#game').isVisible())
   assert.equal(await page.textContent('#holeLabel'), 'The Bellows')
   assert.match(await page.textContent('#holeStats'), /14.*PRACTICE/)
+  await page.goto('http://127.0.0.1:' + server.address().port + '/?practice=plunge&wind=8,1&beat=3')
+  assert.equal(await page.textContent('#soloLabel'), 'Play challenge')
+  await page.tap('#solo')
+  await page.locator('#game').waitFor()
+  assert.equal(await page.textContent('#holeLabel'), 'The Plunge')
+  assert.match(await page.textContent('#holeStats'), /13.*PRACTICE/)
+  assert.match(await page.textContent('#wind'), /8 mph/)
   assert.deepEqual(errors, [])
   console.log(
     'PASS standalone build, keyboard menu, direct practice and same-wind challenge with no server requests',

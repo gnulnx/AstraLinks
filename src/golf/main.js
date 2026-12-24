@@ -23,7 +23,8 @@ import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './s
 import { hudBounds } from './greenside.js'
 import { createScene, HOLE_FLYOVER_MS } from './scene.js'
 import { isCoastal } from './cove.js'
-import { tideline, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
+import { survey } from './headland.js'
+import { tideline, practiceRoute, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
 import {
   clubs,
   newRound,
@@ -32,6 +33,7 @@ import {
   sampleShot,
   setupShot,
   playingDistance,
+  CARRY_SCALE,
   range,
   windAt,
 } from './round.js'
@@ -121,6 +123,8 @@ let course = tideline,
   scene,
   screen = 'lobby',
   aim = 0,
+  aimAdjusted = false,
+  shotSetup = null,
   club = 0,
   spin = 'none',
   flight = null,
@@ -147,9 +151,16 @@ const hud = puttingHud(() => {
 })
 const display = roundDisplay($('game'), $('fullscreen'))
 const bag = clubPicker($('club'), $('clubList'), clubs, chooseClub)
+// A route waypoint belongs to the recommended club. Other clubs play
+// to the flag, even when the club is too short and the meter caps at 100%.
+function layupTarget() {
+  return club === shotSetup?.club ? shotSetup.waypoint : null
+}
 function chooseClub(index) {
   if (lab) return
   club = index
+  if (shotSetup?.waypoint && !aimAdjusted)
+    aim = layupTarget() ? shotSetup.aim : bearing(player().ball, hole().pin)
   if (club === 5) spin = 'none'
   renderGuard.markInteractive(performance.now())
   updateControls()
@@ -178,15 +189,17 @@ function storeToken(value) {
     else sessionStorage.removeItem(sessionKey)
   } catch {}
 }
-function sound(putt) {
+function sound({ club, power }) {
   try {
+    const putt = club === 5
+    const sand = !putt && round && lie(hole(), player().ball) === 'Bunker'
     audioContext ??= new AudioContext()
     audioContext.resume().catch(() => {})
     const o = audioContext.createOscillator(),
       v = audioContext.createGain(),
       t = audioContext.currentTime
     o.type = 'triangle'
-    o.frequency.setValueAtTime(putt ? 330 : 970, t)
+    o.frequency.setValueAtTime(putt ? 330 : sand ? 210 : 970, t)
     o.frequency.exponentialRampToValueAtTime(90, t + 0.08)
     v.gain.setValueAtTime(0.13, t)
     v.gain.exponentialRampToValueAtTime(0.001, t + 0.1)
@@ -194,7 +207,43 @@ function sound(putt) {
     v.connect(audioContext.destination)
     o.start(t)
     o.stop(t + 0.1)
+    if (sand) {
+      // A low thump followed by the short hiss of sand off the clubface.
+      const duration = .19 + .17 * power
+      const noise = audioContext.createBuffer(1, audioContext.sampleRate * duration, audioContext.sampleRate)
+      const samples = noise.getChannelData(0)
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+      const spray = audioContext.createBufferSource()
+      spray.buffer = noise
+      const filter = audioContext.createBiquadFilter()
+      filter.type = 'bandpass'
+      filter.frequency.setValueAtTime(3600, t)
+      filter.frequency.exponentialRampToValueAtTime(740, t + duration)
+      const level = audioContext.createGain()
+      level.gain.setValueAtTime(.24 + power * .21, t)
+      level.gain.exponentialRampToValueAtTime(.001, t + duration)
+      spray.connect(filter).connect(level).connect(audioContext.destination)
+      spray.start(t)
+    }
   } catch {}
+}
+function ring(frequencies, duration) {
+  if (!audioContext) return
+  const t = audioContext.currentTime
+  for (const frequency of frequencies) {
+    const tone = audioContext.createOscillator(), gain = audioContext.createGain()
+    tone.frequency.value = frequency
+    gain.gain.setValueAtTime(0.048, t)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration)
+    tone.connect(gain).connect(audioContext.destination)
+    tone.start(t)
+    tone.stop(t + duration)
+  }
+}
+function showRegion(h) {
+  const alpine = survey(h)?.alpine
+  $('region').textContent = alpine ? 'MOUNTAIN' : 'COASTAL'
+  document.title = alpine ? 'AstraLinks · Timberfall Ridge' : 'AstraLinks · Coastal Golf'
 }
 function switchScreen(s) {
   lastAnimateAt = 0
@@ -208,17 +257,38 @@ function switchScreen(s) {
   for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game']) $(id).hidden = id !== s
 }
 let challengeTarget = null
+let openingDrive = null
+let trainDrill = false
+const crossingPractice = () => trainDrill && !ranked && !socket && course.practice && hole().layout === 'trestle'
 const menu = clubhouse(
   builderEnabled ? library : () => [],
   (selection) => {
     course = selection
+    showRegion(course.holes[0])
     challengeTarget = null
+    openingDrive = null
+    trainDrill = false
     sharedWinds = null
   },
   (id) => openBoard(id, true),
 )
 menu.load(params.get('course'), params.get('practice'))
 sharedWinds = sharedWind(params, course.holes.length)
+if (course.practice && course.holes[0].layout === 'meadow' && params.get('drill') === 'sand' && !sharedWinds) {
+  openingDrive = { mph: 8, heading: 90, degrees: -7, club: 2, power: 0.85 }
+  $('soloLabel').textContent = 'Play sand save'
+  $('details').textContent = 'Watch the tee shot, then play out of the bunker.'
+}
+if (course.practice && course.holes[0].layout === 'fork' && params.get('drill') === 'approach' && !sharedWinds) {
+  openingDrive = { mph: 15, heading: 321, degrees: -8, club: 0, power: 0.995 }
+  $('soloLabel').textContent = 'Play the approach'
+  $('details').textContent = 'Lay up with the 8 iron or switch to driver for the 235-yard approach.'
+}
+if (course.practice && course.holes[0].layout === 'trestle' && params.get('drill') === 'train' && !sharedWinds) {
+  trainDrill = true
+  $('soloLabel').textContent = 'Play the crossing'
+  $('details').textContent = '18 mph tailwind. Try 90% under the train or full power over it.'
+}
 if (sharedWinds) {
   const target = Number(params.get('beat'))
   if (Number.isInteger(target) && target >= 1 && target <= 12 * course.holes.length) {
@@ -327,11 +397,13 @@ if (builderEnabled) {
 function playingSurface() {
   switchScreen('game')
   try {
-    scene ??= createScene($('world'), () =>
-      hudBounds($('world').getBoundingClientRect(), [
+    scene ??= createScene(
+      $('world'),
+      (clearance) => hudBounds($('world').getBoundingClientRect(), [
         $('mapPanel').getBoundingClientRect(),
         $('game').querySelector('.gameTop').getBoundingClientRect(),
-      ], $('game').querySelector('.controls').getBoundingClientRect()),
+      ], $('game').querySelector('.controls').getBoundingClientRect(), clearance),
+      renderGuard,
     )
     scene.applyQuality(renderGuard.tier())
   } catch (e) {
@@ -403,6 +475,7 @@ function stopFlyover() {
   if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({ preventScroll: true })
 }
 function aimChange(degrees) {
+  aimAdjusted = true
   aim += (degrees * (club === 5 && hud.settings.fine ? 0.5 : 1) * Math.PI) / 180
   renderGuard.markInteractive(performance.now())
   scene?.markShadowDirty(350)
@@ -424,7 +497,7 @@ function updateSwing(position = CENTER, shownPower = suggestedPower) {
   }
   $('swingNeedle').style.left = position * 100 + '%'
   const percent = Math.round(shownPower * 100) + '%'
-  $('powerVal').value = phase === 'idle' ? percent + ' suggested' : percent
+  $('powerVal').value = phase === 'idle' ? percent + (layupTarget() ? ' layup' : ' suggested') : percent
 }
 function resetSwing(hint) {
   const wasSwinging = Boolean(swingState)
@@ -440,12 +513,21 @@ function resetSwing(hint) {
 function suggestPower() {
   const { ball } = player(),
     h = hole()
-  const rise = scene.elevationAt(h.pin) - scene.elevationAt(ball)
-  const yards = playingDistance(distance(ball, h.pin), rise, clubs[club])
+  const plan = survey(h)
+  const target = layupTarget() ?? h.pin
+  const rise = scene.elevationAt(target) - scene.elevationAt(ball)
+  // The usual linear elevation allowance underestimates carry off the overlook.
+  // Invert the flight parabola for a first bounce on the front apron.
+  const landing = distance(ball, h.pin) - 19
+  const yards = h.layout === 'plunge' && rise < -70 && club !== 5 && landing > 0
+    ? landing / CARRY_SCALE / (1 - rise*CARRY_SCALE/(4*clubs[club].loft*landing))
+    : playingDistance(distance(ball, target), rise, clubs[club])
   const full = range(h, ball, clubs[club])
-  const puttYards = playingDistance(distance(ball, h.pin), rise, clubs[5])
+  const puttYards = playingDistance(distance(ball, h.pin), scene.elevationAt(h.pin) - scene.elevationAt(ball), clubs[5])
   puttScale = puttMeter(puttYards, range(h, ball, clubs[5]))
   suggestedPower = club === 5 ? puttScale.suggested : Math.max(0.03, Math.min(1, yards / full))
+  if (club === 0 && plan?.teePower && distance(ball, h.tee) < 0.01)
+    suggestedPower = crossingPractice() ? 0.9 : plan.teePower
   $('powerTarget').style.left = (CENTER + (1 - CENTER) * suggestedPower) * 100 + '%'
 }
 function readout() {
@@ -502,12 +584,20 @@ function refresh(reset = true) {
   if (!canPreview()) stopFlyover()
   const rise = scene.elevationAt(h.pin) - scene.elevationAt(p.ball)
   if (reset && !flight) {
-    ;({ aim, club } = setupShot(h, p.ball, rise))
+    shotSetup = setupShot(h, p.ball, rise)
+    aim = shotSetup.aim
+    club = shotSetup.club
+    aimAdjusted = false
+    if (crossingPractice() && distance(p.ball, h.tee) < 0.01)
+      aim = bearing(h.tee, h.pin) + 6 * Math.PI / 180
     suggestPower()
     resetSwing()
   }
   readout()
-  $('courseLabel').textContent = isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
+  showRegion(h)
+  $('courseLabel').textContent = survey(h)?.alpine
+    ? 'TIMBERFALL RIDGE  /  CANADIAN ROCKIES'
+    : isCoastal(h) ? 'TIDELINE LINKS  /  MAINE' : course.name.toUpperCase()
   $('holeLabel').textContent = h.name
   const number = holeNumber(course, round.hole)
   let section = String(course.holes.length).padStart(2, '0')
@@ -610,7 +700,7 @@ function showCard() {
         startSolo(null)
       },
     ])
-    const nine = course.practice > 9 ? 'back' : 'tideline'
+    const nine = practiceRoute(course.holes[0].layout)
     if (course.holes[0].layout && rankedCourses.has(nine))
       actions.splice(1, 0, [
         'Play nine',
@@ -730,6 +820,15 @@ function animate(now) {
   if (flight) {
     fraction = playbackFraction(shot, elapsed)
     ball = sampleShot(shot, fraction)
+    const hit = shot.air?.rail?.hits[0]
+    if (hit && !flight.heardImpact && fraction * shot.duration >= hit.at) {
+      flight.heardImpact = true
+      // Don't play a stale impact after reconnecting or returning to the tab.
+      if (fraction * shot.duration - hit.at < 160) {
+        if (hit.car !== undefined || hit.part === 'rail') ring([445, 1183, 1887, 2650], .46)
+        else ring([152, 227, 343], .18)
+      }
+    }
     chart.follow(hole(), shot, ball, hud.settings.cupUp)
     direction = flight.shot.aim
     mode = 'flight'
@@ -744,7 +843,7 @@ function animate(now) {
       const sunset =
         !socket &&
         round.stage === 'card' &&
-        hole().layout === 'lastlight' &&
+        ['lastlight','homeward'].includes(hole().layout) &&
         distance(ball, hole().pin) < 0.01 &&
         !matchMedia('(prefers-reduced-motion: reduce)').matches
       if (!socket && flight.sunset === undefined) {
@@ -757,6 +856,7 @@ function animate(now) {
         }
       }
       if (sunset) {
+        if (flight.sunset == null && hole().layout === 'homeward') ring([523, 1047, 1569, 2195], 2.6)
         flight.sunset ??= now
         flyover = (now - flight.sunset) / 5600
         mode = 'sunset'
@@ -862,7 +962,7 @@ $('help').onclick = () =>
     'How to play',
     para(
       lab ? 'Pick a start and switch HUD options on or off. Low view looks straight down the green from behind the ball. Grade is positive uphill. Arrows point downhill. The white line goes to the cup and gold shows your aim. Use left and right to aim, then tap three times to start, choose pace and strike. The ball returns to the same spot after each putt. Reset clears your aim and tally.' :
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
+      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick suggests power. For a layup, change clubs to target the pin. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
     ),
     [
       [
@@ -907,6 +1007,7 @@ function swing() {
   swingState = { ...swingState, input, commitment, release, contact: now + release }
 }
 function strike(input, now, commitment = null) {
+  if (round && hole()?.layout === 'trestle') input = { ...input, trainMs: scene.trainContact(now) }
   spin = 'none'
   resetSwing()
   const mode = commitment?.mode ?? (socket ? 'online' : ranked?.id === 'daily' ? 'daily' : 'local')
@@ -923,13 +1024,13 @@ function strike(input, now, commitment = null) {
       updateControls()
       return
     }
-    sound(club === 5)
+    sound(input)
     lock = true
     send(input)
     refresh(false)
     return
   }
-  sound(club === 5)
+  sound(input)
   if (mode === 'daily') {
     if (ranked?.id === 'daily' && round) submitDaily(ranked, round.turn, input)
     return
@@ -1077,6 +1178,7 @@ function startSolo(game, previous) {
   launchGeneration++
   if (!playingSurface()) return
   ranked = game
+  let openingShot
   lastRankedSaveOk = true
   round = previous || newRound(course)
   if (ranked) round.wind = ranked.winds[round.hole]
@@ -1084,9 +1186,21 @@ function startSolo(game, previous) {
     round.target = challengeTarget
     round.winds = sharedWinds || [round.wind]
     round.wind = round.winds[0]
+    if (crossingPractice()) round.wind = round.winds[0] = { heading: 0, mph: 18 }
+    if (openingDrive && course.practice) {
+      // Use a real opening stroke, including its wind and score. This
+      // one-hole practice link never changes a ranked start or a save.
+      const { mph, heading, degrees, club, power } = openingDrive
+      round.wind = round.winds[0] = { heading: heading * Math.PI / 180, mph }
+      const aim = bearing(hole().tee, hole().pin) + degrees * Math.PI / 180
+      const shot = takeShot(course, round, { aim, club, power })
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        openingShot = flight = { shot, start: 0 }
+    }
   }
   loadedHole = -1
   sync()
+  if (openingShot) openingShot.start = performance.now() - openingShot.shot.duration + 2150
   if (ranked?.storageWarning) $('lastShot').textContent = ranked.storageWarning
 }
 $('left').onclick = () => aimChange(-1)

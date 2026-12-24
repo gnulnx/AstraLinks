@@ -1,0 +1,31 @@
+import { chromium, webkit, devices } from 'playwright'
+import { openSitePreview } from './lib/site-preview.mjs'
+import { checkPhone } from './lib/phone-checks.mjs'
+import { checkDisconnects } from './lib/disconnect-checks.mjs'
+
+const engines = {
+  chromium: { type: chromium, device: 'Pixel 7', sizes: [[412, 839], [360, 740], [360, 640], [780, 360]] },
+  webkit: { type: webkit, device: 'iPhone 14', sizes: [[390, 844], [390, 664], [320, 568], [750, 340]] },
+}
+for (const name of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(engines)) {
+  const preview = await openSitePreview({ allowWrites: true })
+  try {
+    if (!Object.hasOwn(engines, name)) throw new Error('Choose chromium or webkit')
+    const { type, device, sizes } = engines[name]
+    const browser = await type.launch(name === 'chromium' ? {
+      executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+      args: ['--enable-unsafe-swiftshader'],
+    } : {})
+    try {
+      console.log(name, device, 'touch emulation on the built Sites client and Worker')
+      const page = await browser.newPage(devices[device])
+      await checkPhone(page, preview.url, sizes, 'test-results/phones/' + name)
+      await page.close()
+      await checkDisconnects(await browser.newPage(devices[device]), preview)
+    } finally {
+      await browser.close()
+    }
+  } finally {
+    await preview.close()
+  }
+}

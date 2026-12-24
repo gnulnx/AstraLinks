@@ -1,3 +1,4 @@
+import { timberfallPlans } from './timberfall.js'
 import { atlantic } from './atlantic.js'
 // Survey rows are [yards from tee, centre, half width, altitude].
 // Each hole uses the same survey for the flyby, lie map and shot physics.
@@ -36,6 +37,10 @@ function register(plan) {
     const n = -z,
       { x: cx, w } = plan.at(n)
     return Math.hypot((x - cx) / (w + 1.3 * Math.sin(n * 0.11)), Math.max(0, plan.start - n, n - end) / 18)
+  }
+  if (plan.lane) {
+    const primary = plan.apronRadius
+    plan.apronRadius = (x,z) => Math.min(primary(x,z), 1 + plan.lane(x,-z)/16)
   }
   surveys.set(layout, plan)
 }
@@ -539,3 +544,7 @@ register({
 })
 
 for (const plan of atlantic) register(plan)
+for (const plan of timberfallPlans) {
+  plan.alpine = true
+  register(plan)
+}

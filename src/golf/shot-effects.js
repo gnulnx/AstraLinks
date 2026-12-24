@@ -58,7 +58,7 @@ export function shotEffects(world, height) {
     const seconds = shot?.water ? (f * shot.duration - shot.water.contact) / 1000 : -1
     splash.visible = seconds >= 0
     if (splash.visible) {
-      splash.position.set(shot.to.x, 0.46, shot.to.z)
+      splash.position.set(shot.to.x, height(shot.to.x,shot.to.z) + 0.46, shot.to.z)
       droplets.forEach(({ x, y, z }, i) =>
         spray.setXYZ(i, x * seconds, (y - 13 * seconds) * seconds, z * seconds),
       )

@@ -1,3 +1,5 @@
+import { sceneTexture } from './scene-texture.js'
+import { buildValley } from './valley.js'
 import { eveningSky } from './dusk.js'
 import { glacialPond } from './glacial-pond.js'
 import { fishingBoat, sounding, sunbeams } from './atlantic-life.js'
@@ -12,7 +14,7 @@ import { addOcean, surfChart, seaSpray } from './cove-water.js'
 import { spruceGrove, fescue, beachRoses } from './cove-plants.js'
 
 function skyline(world, bay, inland, sunset) {
-  const clouds = new T.TextureLoader().load('/golf/squall.webp')
+  const clouds = sceneTexture('/golf/squall.webp', '#93bcd4')
   clouds.colorSpace = T.SRGBColorSpace
   clouds.wrapS = T.MirroredRepeatWrapping
   const sky = addMesh(
@@ -170,6 +172,7 @@ function gulls(world) {
 }
 
 export function buildCove(world, hole, terrain, grass, puttingLab) {
+  if (terrain.plan?.alpine) return buildValley(world, hole, terrain, grass)
   const bay = isNarrows(hole)
   const dusk = hole.layout === 'lastlight'
   const sunOffset = { value: new T.Vector2(0.24, 0.057) }

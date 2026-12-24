@@ -75,6 +75,7 @@ function validShot(shot) {
 
 function cleanShot(shot) {
   return {
+    ...(shot.trainMs !== undefined && { trainMs: shot.trainMs }),
     aim: shot.aim,
     club: shot.club,
     power: shot.power,
@@ -131,6 +132,7 @@ function shotsMatchPrefix(shots, prefix) {
       a.club !== b.club ||
       a.power !== b.power ||
       a.timing !== b.timing ||
+      a.trainMs !== b.trainMs ||
       (a.spin ?? 'none') !== (b.spin ?? 'none')
     )
       return false

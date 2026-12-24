@@ -1,6 +1,6 @@
 # AstraLinks
 
-Play either nine or the full 18 at Tideline Links on the Maine coast. Tee off at Stormbreak Cove, take on the Daily Hole, or try to beat a friend's score in the same wind. The local edition also includes Course Builder and two-player LAN matches.
+Play either nine or the full 18 at Tideline Links on the Maine coast or [Timberfall Ridge](docs/timberfall-ridge.md) in the Canadian Rockies. Tee off at Stormbreak Cove, take on the Daily Hole, or try to beat a friend's score in the same wind. The local edition also includes Course Builder and two-player LAN matches.
 
 ![AstraLinks at Stormbreak Cove](public/art/astralinks.jpg)
 
@@ -65,7 +65,7 @@ If startup fails on `node:sqlite`, check `node --version`, install Node 24 and r
 
 ### Profiles and saves
 
-The hole leaderboard stores one best score per player and physical hole. A better score replaces the old one. Older round totals cannot be split into per-hole scores, so the new boards start empty. Public replays store the timed ball path, wind and shot metadata, up to 32 KiB of shot data per hole. The game draws every frame locally. For the current 27 holes this caps public shot data at 864 KiB before database overhead. The existing hosted Daily Hole records are keyed by date and player and have no automatic expiry. Monitor those separately as participation grows.
+The hole leaderboard stores one best score per player and physical hole. A better score replaces the old one. Older round totals cannot be split into per-hole scores, so the new boards start empty. Public replays store the timed ball path, wind and shot metadata, up to 32 KiB of shot data per hole. The game draws every frame locally. For the current 45 holes this caps public shot data at 1,440 KiB before database overhead. The existing hosted Daily Hole records are keyed by date and player and have no automatic expiry. Monitor those separately as participation grows.
 
 Each server has its own rankings and player profiles. Local scores stay on your own server. Use the same browser and address when returning to a save. Switching between `localhost` and `127.0.0.1` gives you separate browser storage.
 
@@ -90,5 +90,24 @@ The hosted and static builds exclude the local controls even if their flags are 
 ## Development
 
 `npm run dev` starts Vite. Run the Node host alongside it for online features. `npm test` runs simulation, camera, rankings and multiplayer tests. Run `npx playwright install chromium` then `npm run test:browser` for browser flows. Run `npm run test:static` for the standalone game. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome. After a production build, `node scripts/social-card.mjs` regenerates the preview image from the clubhouse. Rebuild afterwards.
+
+### Phone checks and staging
+
+Run the checks against a fresh Sites build with a temporary in-memory rankings database.
+
+```sh
+npx playwright install --with-deps chromium webkit
+npm run test:phones
+```
+
+Use `npm run test:phones -- webkit` or `npm run test:phones -- chromium` for a single engine. The [browser workflow](.github/workflows/course-launch.yml) runs both on pull requests and pushes to `main`. It keeps the screenshots for 14 days. Local images go to `test-results/phones/`.
+
+Playwright emulates Pixel and iPhone touch input at eight viewport sizes, including short screens with browser bars and landscape. Both engines open every Timberfall tee. The checks also cover the clubhouse, leaderboard, routes, ball clearance, rotation, a saved downhill recovery, two timed drives at The Trestle, putting and a three-tap bunker shot.
+
+The preview serves the compiled Worker and client on loopback. Only the temporary in-memory database receives writes. The phone suite drops a panorama request, disconnects mid-swing, resumes a solo round and loses two responses after the Worker commits them. It verifies one Daily swing and one ranked hole after retry. A loaded solo round can continue during an outage. A cold start still needs the site, and server progress needs a connection.
+
+Run `npm run test:terrain` for the same 45-hole mesh check as CI. Add `-- --full` for the larger sweep. [The course handoff](docs/timberfall-ridge.md) has the shot recipes and performance notes.
+
+Before merging a release, review the same build on the restricted staging Site. Check touch timing, rotation, audio, safe areas and sustained play on Android Chrome and iPhone Safari, plus mouse and keyboard on macOS and Windows. Review the stage separately from the public Site. These GitHub workflows run checks only. Keep the Sites project identities, audiences and databases separate.
 
 See [asset credits](public/golf/CREDITS.txt) and [license](LICENSE). All builds include LICENSES.txt with the game, Three.js and font notices.

@@ -32,7 +32,8 @@ async function waitForPowerReady(page) {
 async function waitForSettledRaf(page) {
   // Escape queues a fresh tee render. A single skipped frame can still
   // precede its delayed swap. Wait through the two-frame swap watch before
-  // dispatching real input. Fail setup explicitly if the page never settles.
+  // dispatching real input. Callbacks while a software draw is outstanding
+  // do not count as settled. Fail setup explicitly if it never settles.
   await page.waitForFunction(
     () => {
       const snap = window.__astralinksPerf.snapshot()
@@ -41,7 +42,7 @@ async function waitForSettledRaf(page) {
         snap.renderGuardArmed &&
         document.getElementById('swingMeter').dataset.phase === 'idle' &&
         recent.length === 3 &&
-        recent.every((f) => f.skipped && f.reason !== 'swing-guard' && f.rafDt <= 50) &&
+        recent.every((f) => f.skipped && f.reason !== 'swing-guard' && f.reason !== 'gpu-pending' && f.rafDt <= 50) &&
         performance.now() - recent.at(-1).t < 30
       )
     },

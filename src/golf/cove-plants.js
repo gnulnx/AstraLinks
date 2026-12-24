@@ -186,10 +186,10 @@ export function fescue(world, terrain, hole, uniforms) {
   const bay = isNarrows(hole)
   const buckets = new Map()
   const r = random(23)
-  function tuft(x, z, size, count, detailed = false) {
-    const y = terrain.height(x, z) - 0.075,
+  function tuft(x, z, size, count, detailed = false, reed = false) {
+    const y = reed ? -0.15 : terrain.height(x, z) - 0.075,
       ochre = r()
-    if (terrain.landEdge(x, z) <= 0 || y < 0.29) return
+    if (!reed && (terrain.landEdge(x, z) <= 0 || y < 0.29)) return
     const bucket = getChunk(buckets, z, 55, true)
     const { pos, colors, bend, faces } = bucket
     for (let j = 0; j < count; j++) {
@@ -211,7 +211,8 @@ export function fescue(world, terrain, hole, uniforms) {
         for (const s of [-1, 1]) {
           pos.push(px + s * width * dz, y + t * length, pz - s * width * dx)
           bend.push(t * t * length, phase)
-          colors.push(c * (0.51 + 0.32 * ochre + tone), c * (0.54 + 0.16 * ochre + tone), c * (0.19 + tone))
+          if (reed) colors.push(c * (.24+.45*ochre),c*(.23+.21*ochre),c*(.06+tone))
+          else colors.push(c * (0.51 + 0.32 * ochre + tone), c * (0.54 + 0.16 * ochre + tone), c * (0.19 + tone))
         }
         if (t === 0) return
         const b = pos.length / 3 - 4
@@ -251,6 +252,13 @@ export function fescue(world, terrain, hole, uniforms) {
     )
       continue
     tuft(x, z, 0.34 + r() * 0.65, 5, false)
+  }
+  if (hole.layout === 'stillwater') {
+    for (let i = 0; i < 265; i++) {
+      const z = -30 - r() * 79
+      const x = -48 - 7*r() + 6*Math.sin(.035*z)
+      tuft(x, z, .87 + 1.04*r(), 11, true, true)
+    }
   }
   const grassMat = new T.ShaderMaterial({
     side: T.DoubleSide,

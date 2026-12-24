@@ -30,5 +30,7 @@ jobs:
       - run: npm test
       - run: npm run test:greenside
         if: matrix.node == 24
+      - run: npm run test:terrain
+        if: matrix.node == 24
       - run: npm run build
       - run: npm run build:site

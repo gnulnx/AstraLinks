@@ -2,6 +2,87 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createRenderGuard, QUALITY_TIERS } from '../src/golf/render-guard.js'
 
+function delayedRenderer() {
+  const gl = {
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    TIMEOUT_EXPIRED: 0x911b,
+    result: 0x911b,
+    submitted: 0, polls: 0, released: [],
+    fenceSync(condition, flags) {
+      assert.equal(condition, gl.SYNC_GPU_COMMANDS_COMPLETE)
+      assert.equal(flags, 0)
+      return { id: ++gl.submitted }
+    },
+    clientWaitSync(sync, flags, timeout) {
+      assert.equal(sync.id, gl.submitted)
+      assert.equal(flags, 0)
+      assert.equal(timeout, 0)
+      gl.polls++
+      return gl.result
+    },
+    deleteSync(sync) { gl.released.push(sync.id) },
+  }
+  return gl
+}
+
+test('software rendering holds one draw through fast callbacks and measures completion', () => {
+  const gl = delayedRenderer()
+  const guard = createRenderGuard()
+  guard.trackRenderer(gl, 'ANGLE (Google, Vulkan, SwiftShader Device (Subzero))')
+  guard.resetWarmup()
+  assert.equal(guard.tier().name, 'low')
+  guard.markRendered(1000)
+  for (let i = 1; i <= 24; i++) {
+    const now = 1000 + i * 16
+    assert.equal(guard.beginFrame(now, { rafDelta: 16 }).measuredCycleMs, null)
+    assert.deepEqual(guard.shouldRender3D(now, { animating: true, force: true }), {
+      render: false, reason: 'gpu-pending',
+    })
+  }
+  assert.equal(gl.submitted, 1)
+  assert.equal(gl.polls, 24)
+  gl.result = 0x911c // CONDITION_SATISFIED
+  assert.equal(guard.beginFrame(1400, { rafDelta: 16 }).measuredCycleMs, 400)
+  assert.deepEqual(gl.released, [1])
+  assert.equal(guard.shouldRender3D(1400).reason, 'stall-recovery')
+})
+
+test('guarded swings leave graphics alone and do not charge meter time to the next shot', () => {
+  const gl = delayedRenderer()
+  const guard = createRenderGuard()
+  guard.trackRenderer(gl, 'llvmpipe (LLVM)')
+  guard.markRendered(1000)
+  for (let i = 1; i < 60; i++) {
+    guard.beginFrame(1000 + i * 16, { swingActive: true, rafDelta: 16 })
+    assert.equal(guard.shouldRender3D(1000 + i * 16, { swingActive: true }).reason, 'swing-guard')
+  }
+  assert.equal(gl.polls, 0)
+  gl.result = 0x911a // ALREADY_SIGNALED
+  assert.equal(guard.beginFrame(2000).measuredCycleMs, null)
+  assert.equal(guard.shouldRender3D(2000, { animating: true }).render, true)
+  guard.markRendered(2000)
+  guard.clearFence(true)
+  guard.beginFrame(2016)
+  assert.equal(gl.polls, 1)
+  assert.deepEqual(gl.released, [1], 'a restored context must never receive its predecessor’s sync object')
+  guard.markRendered(2200)
+  guard.clearFence()
+  guard.clearFence()
+  assert.deepEqual(gl.released, [1, 3])
+})
+
+test('hardware and unidentified renderers keep the normal high-quality path', () => {
+  for (const name of ['Apple GPU', 'Adreno (TM) 740', 'ANGLE (NVIDIA)', 'WebKit WebGL', '']) {
+    const guard = createRenderGuard()
+    const gl = delayedRenderer()
+    guard.trackRenderer(gl, name)
+    guard.markRendered(0)
+    assert.equal(guard.beginFrame(16).quality.name, 'high')
+    assert.equal(guard.shouldRender3D(16, { swingActive: true }).render, true)
+    assert.equal(gl.submitted, 0)
+  }
+})
+
 test('healthy 60Hz frames stay on high tier and keep 3D swing animation active', () => {
   const guard = createRenderGuard()
   let t = 1000

@@ -32,6 +32,7 @@ test('ring buffers stay strictly bounded under heavy frame, stall, and request v
     quality: 'low',
     pixelRatio: 0.85,
     drawingBuffer: [350, 665],
+    ballNdc: [0, -0.4, 0.99],
     shadowsEnabled: false,
     renderGuardArmed: true,
     renderGuardActive: true,
@@ -62,6 +63,7 @@ test('ring buffers stay strictly bounded under heavy frame, stall, and request v
   assert.equal(snap.network.pending[0].path, '/api/rankings/daily/shot')
   assert.equal(snap.network.pending[0].elapsedMs, 40)
   assert.equal(snap.hole.name, 'Stormbreak Cove')
+  assert.deepEqual(snap.ballNdc, [0, -0.4, 0.99])
   assert.equal(snap.renderGuardActive, true)
 
   diag.endRequest(pendingId, { status: 200, ok: true })

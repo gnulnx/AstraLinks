@@ -67,6 +67,7 @@ try {
   assert.equal(new Set(names).size, names.length, 'Each course should have one card')
   assert.ok(names.includes('Tideline Links'))
   assert.ok(names.includes('Coastal Nine'))
+  assert.ok(names.includes('Timberfall Ridge'))
   assert.deepEqual(await page.locator('#courseRoutes button').allTextContents(), [
     'Front 9',
     'Back 9',
@@ -163,6 +164,19 @@ try {
   await page.locator('#choices button').nth(6).tap()
   await checkTee('Breakwater', 7, 'PRACTICE')
   assert.equal(await label('selectionName'), 'Breakwater')
+  await page.goto(url + '?course=timberfull')
+  assert.equal(await label('region'), 'MOUNTAIN')
+  assert.match(await label('details'), /18 holes.*Par 72.*6,575/)
+  await click('routing')
+  assert.equal(await page.locator('#routeCard tbody tr').count(), 18)
+  assert.match(await page.locator('#routeCard tbody tr').nth(12).innerText(), /13.*The Plunge/)
+  await key('Escape')
+  await page.goto(url + '?practice=plunge&wind=8,1&beat=3')
+  assert.equal(await label('soloLabel'), 'Play challenge')
+  await click('solo')
+  await page.locator('#game').waitFor()
+  assert.match(await label('elevation'), /83 yd downhill/)
+  await checkTee('The Plunge', 13, 'PRACTICE')
   await page.goto(url + '?practice=home')
   assert.equal(await label('selectionName'), 'Home Sound')
   await page.goto(url + '?practice=bellows')

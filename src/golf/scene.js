@@ -1,13 +1,18 @@
+import { loadScenery, sceneTexture } from './scene-texture.js'
 import * as T from 'three'
 import { createGolfer } from './golfer.js'
 import { surfChart, oceanMaterial } from './cove-water.js'
 import { buildCove } from './cove-scene.js'
-import { headlandPass,courseCamera,highlightCamera } from './camera.js'
-import { ballCenter, chipFocus, greensideCamera } from './greenside.js'
+import { headlandPass,courseCamera,clearGroundView,frameTee,highlightCamera } from './camera.js'
+import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
+import { surfaceImpacts } from './surface-impacts.js'
+import { trainClock } from './rail.js'
+import { surfaceDetail } from './surface-detail.js'
+import { buildLinksGround, linksBounds } from './ground-mesh.js'
 import { isNarrows } from './narrows.js'
 import { isCoastal } from './cove.js'
-import { inside } from './course.js'
+import { inside, lie } from './course.js'
 import { gradient } from './roll.js'
 import { createTerrain, SEA_LEVEL } from './terrain.js'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
@@ -87,7 +92,7 @@ function lighthouse(group,x,y,z) {
   }
 }
 
-export function createScene(canvas, readHud) {
+export function createScene(canvas, readHud, renderGuard) {
   const renderer = new T.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'})
   let quality = { name: 'high', maxPixelRatio: 1.7, shadows: true, shadowMapSize: 2048 }
   let pendingQuality = null
@@ -105,13 +110,14 @@ export function createScene(canvas, readHud) {
       : String(gl?.getParameter?.(gl.RENDERER) || '')
     return glRenderer
   }
+  renderGuard?.trackRenderer(renderer.getContext(), readRendererString())
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(51,1,.045,3200)
   scene.background=new T.Color('#b7d4da')
   scene.fog=new T.FogExp2('#b7d0cc',.0013)
-  let sky,disposed=false
+  let sky,cancelSky
   function loadLinksSky() {
-    new HDRLoader().load('/golf/links-sky.hdr', texture=>{
-      if (disposed) {texture.dispose();return}
+    cancelSky = loadScenery((loaded, failed) =>
+      new HDRLoader().load('/golf/links-sky.hdr', loaded, undefined, failed), texture=>{
       sky=texture; texture.mapping=T.EquirectangularReflectionMapping
       scene.background=texture; scene.backgroundIntensity=.69; scene.backgroundRotation.y=2.8
     })
@@ -125,7 +131,7 @@ export function createScene(canvas, readHud) {
   Object.assign(sun.shadow.camera,{left:-128,right:128,bottom:-85,top:85,near:1,far:420})
   sun.shadow.bias=-.0002
   scene.add(sun.target)
-  const grass=new T.TextureLoader().load('/golf/grass.jpg')
+  const grass=sceneTexture('/golf/grass.jpg', '#686868')
   grass.wrapS=grass.wrapT=T.RepeatWrapping; grass.anisotropy=8
   const treeMaterials = []
   const shade=canvasTexture(64,64,ctx=>{
@@ -158,7 +164,8 @@ export function createScene(canvas, readHud) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
-  let chipCamera, chipView
+  let chipCamera, chipView, impacts, detail, currentHole, train
+  let teeHud
   let featureHole = false
   let shadowDirty = true
   let lastShadowUpdateAt = -Infinity
@@ -168,6 +175,7 @@ export function createScene(canvas, readHud) {
   let swingSettleUntil = 0
   let pendingSettleMs = 0
   const onContextRestored = () => {
+    renderGuard?.clearFence(true)
     shadowDirty = true
   }
   canvas.addEventListener('webglcontextrestored', onContextRestored)
@@ -235,6 +243,8 @@ export function createScene(canvas, readHud) {
     scene.remove(world)
   }
   function setHole(hole, puttingLab = false) {
+    currentHole = hole
+    train = hole.layout === 'trestle' ? trainClock() : null
     clearWorld(); world=new T.Group();scene.add(world);snap=true
     previousMode=undefined;addressView=0
     lastShadowKey=''
@@ -264,6 +274,11 @@ export function createScene(canvas, readHud) {
         sun.color.set('#ffb166')
         sun.position.set(65,50,center-210)
       }
+      if (terrain.plan?.alpine) {
+        const {number,light}=terrain.plan
+        sun.position.set(140,number>=16?56:98,center-70)
+        sun.color.set(light[1])
+      }
       scene.fog.density=.00096
       cove=buildCove(world,hole,terrain,grass,puttingLab)
     } else {
@@ -273,6 +288,8 @@ export function createScene(canvas, readHud) {
       scene.fog.density=.0013
       buildLinks(hole,terrain)
     }
+    detail = surfaceDetail(world, hole, terrain)
+    impacts = surfaceImpacts(world, hole, height)
     ballMesh.visible=true
     ballMesh.material.emissive.set('#000000')
     ballShadow.scale.setScalar(1)
@@ -290,9 +307,8 @@ export function createScene(canvas, readHud) {
       .map(({ x, z }) => V(x, 0, z))
       .filter((point, i, points) => !i || point.distanceToSquared(points[i - 1]) > 0)
     flyoverPath = new T.CatmullRomCurve3(cameraPath)
-    const bounds=[...path,...hole.water,...hole.bunkers,...hole.trees,...(hole.terrain ?? [])]
-    const xmin=Math.min(-222,...bounds.map(p=>p.x-(p.rx||0)-135)), xmax=Math.max(222,...bounds.map(p=>p.x+(p.rx||0)+135))
-    const zmin=Math.min(...bounds.map(p=>p.z-(p.rz||0)))-175,zmax=Math.max(88,...bounds.map(p=>p.z+100))
+    const bounds=linksBounds(hole)
+    const {xmin,xmax,zmin,zmax}=bounds
     const r=random(331+Math.floor(Math.abs(pin.z)*11+Math.abs(pin.x)*7))
     const { edge: { shoreAt, landEnd }, landEdge, centerAt, fairwayDistance, ponds } = terrain
     const texw=1536,texh=Math.min(3072,Math.max(1024,Math.round(texw*(zmax-zmin)/(xmax-xmin))))
@@ -345,13 +361,7 @@ export function createScene(canvas, readHud) {
         float bands=.91+.09*sin(terrainPoint.y*1.5+terrainPoint.x*.06);
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.29,.24,.17)*bands*(.72+micro*.65),rock*.86);`)
     }
-    const nx=Math.ceil((xmax-xmin)/2.75),nz=Math.ceil((zmax-zmin)/2.75),points=[],uvs=[],idx=[]
-    for(let j=0;j<=nz;j++) for(let i=0;i<=nx;i++){
-      const x=xmin+i/nx*(xmax-xmin),z=zmin+j/nz*(zmax-zmin)
-      points.push(x,height(x,z),z);uvs.push(i/nx,1-j/nz)
-      if(i<nx && j<nz){const a=j*(nx+1)+i;idx.push(a,a+nx+1,a+1,a+1,a+nx+1,a+nx+2)}
-    }
-    addMesh(world,geometry(points,idx,null,uvs),terrainMat)
+    buildLinksGround(world,terrain,terrainMat,bounds)
     const waterMat=new T.ShaderMaterial({
       uniforms:{t:{value:0},deep:{value:new T.Color('#377f8a')},pale:{value:new T.Color('#a6c3c0')}},
       vertexShader:'varying vec3 p;void main(){p=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}',
@@ -530,6 +540,7 @@ export function createScene(canvas, readHud) {
     ballShadow.position.set(ball.x+.035,h+.048,ball.z+.02)
     ballShadow.visible=y<8
     const origin=shot?.from ?? ball, bearing=shot?.address ?? aim
+    detail(origin, shot)
     const ground=height(origin.x,origin.z)
     const right=Math.cos(bearing), forward=Math.sin(bearing)
     const playingClub=shot?.club ?? club
@@ -558,7 +569,7 @@ export function createScene(canvas, readHud) {
     let fov = 51
     if(pass && mode==='flyover') fov=pass(desired,look,flyover,camera.aspect)
     else if (!cove && mode === 'flyover') flyoverCamera(flyover)
-    else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin)
+    else fov = courseCamera(desired, look, camera.aspect, height, ball, aim, mode, flyover, shot, tee,bay,pass?.pin,pass?.alpine)
     if (cove) {
       golferShadow.visible = !renderer.shadowMap.enabled && golfer.body.visible
       ballShadow.visible=h>0 && y<16
@@ -605,6 +616,10 @@ export function createScene(canvas, readHud) {
       chipFocus(look,chipView,ballMesh.position,elapsed)
       fov = chipView.fov
     }
+    else if ((mode === 'aim' || (flight && elapsed < 670)) && !putt && lie(currentHole, origin) === 'Bunker') {
+      fov = sandView(desired,look,height,ballMesh.position,origin,bearing,camera.aspect,
+        flight ? addressView : view,elapsed,fov)
+    }
     else if (lowView && putt) {
       // Sight down the ball-to-cup axis with a level horizon. Keep the eye
       // still when adjusting aim, so the ground is a stable reference.
@@ -633,12 +648,24 @@ export function createScene(canvas, readHud) {
     // Leave room for the swing bar on short landscape screens.
     if (!chipView && mode === 'aim' && width > heightPx)
       look.y -= .42 * (1 - smooth(heightPx, 360, 515))
+    if (mode === 'aim' && pass?.alpine && !chipView && !putt && ball.x === tee.x && ball.z === tee.z) {
+      // Reframe immediately on rotation without reading the DOM during each swing frame.
+      if (!teeHud || teeHud.width !== width || teeHud.heightPx !== heightPx) snap = true
+      if (snap || previousMode !== 'aim')
+        teeHud = { width, heightPx, minY: readHud?.(16)?.minY ?? -1 }
+      fov = frameTee(desired, look, fov, ballMesh.position, teeHud.minY)
+    }
     const sunset=mode==='sunset'
     const dissolve=sunset?smooth(flyover,0,1):0
     if(sunset) {
       const p=dissolve
-      desired.set(44-103*p,26+78*p,-420+68*p)
-      look.set(40+31*p,23+2*p,-449-31*p)
+      if (pass?.alpine) {
+        desired.set(-19+46*p,18+46*p,-514+63*p)
+        look.set(-48-12*p,12+6*p,-553)
+      } else {
+        desired.set(44-103*p,26+78*p,-420+68*p)
+        look.set(40+31*p,23+2*p,-449-31*p)
+      }
       fov=51+15*p+17*(1-smooth(camera.aspect,.5,1.3))
     }
     const cut=sunset || snap || mode==='flyover' || previousMode==='flyover' || flight ||
@@ -647,19 +674,23 @@ export function createScene(canvas, readHud) {
     else{camera.position.lerp(desired,1-Math.exp(-dt*9));focus.lerp(look,1-Math.exp(-dt*9))}
     if (!cut) fov=T.MathUtils.lerp(camera.fov,fov,1-Math.exp(-dt*9))
     if (Math.abs(camera.fov-fov)>.01) {camera.fov=fov; camera.updateProjectionMatrix()}
+    if (mode === 'aim' && !chipView && !lowView)
+      clearGroundView(camera.position, ballMesh.position, height)
     camera.lookAt(focus)
     ballMesh.visible=true
     if(cove) {
       const far=T.MathUtils.smoothstep(camera.position.distanceTo(pinGroup.position),25,150)
       pinGroup.scale.setScalar(1.04+far*1.33)
       flag.scale.set(1.15+far*.18,1,1.4)
-      cove.update(time,wind,camera,ballMesh.position,dissolve)
+      cove.update(time,wind,camera,ballMesh.position,dissolve,mode==='flyover'?flyover:null,
+        train?.frame(time*1000, shot, fraction, awaitingShot))
     }
     if (flight) {
       const unitsPerPixel = 2 * camera.position.distanceTo(ballMesh.position) * Math.tan(camera.fov*Math.PI/360) / heightPx
       ballMesh.scale.setScalar(Math.max(1, unitsPerPixel * 6 / .082))
     }
     renderShot(camera, ballMesh, shot, fraction)
+    impacts(shot, fraction, elapsed, time, wind, replay, canvas.height)
     if(sunset) golfer.body.visible=ballMesh.visible=ballShadow.visible=false
     if(shot?.reaction?.sunk || (replay && shot?.highlight?.sunk)) {
       const drop=smooth(elapsed-(shot.reaction?.at ?? shot.duration),-45,90)
@@ -739,12 +770,14 @@ export function createScene(canvas, readHud) {
       drawCalls: renderer.info.render.calls,
       pixelRatio: renderer.getPixelRatio(),
       drawingBuffer: [canvas.width, canvas.height],
+      ballNdc: ballMesh.visible ? ballMesh.position.clone().project(camera).toArray() : null,
       shadowsEnabled: renderer.shadowMap.enabled,
     }
   }
-  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,elevationAt:(p)=>height(p.x,p.z),dispose(){
-    disposed=true;canvas.removeEventListener('webglcontextrestored', onContextRestored)
-    sun.shadow.dispose();clearWorld();sky?.dispose();grass.dispose()
+  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,trainContact:(now)=>train?.contact(now),elevationAt:(p)=>height(p.x,p.z),dispose(){
+    renderGuard?.clearFence()
+    canvas.removeEventListener('webglcontextrestored', onContextRestored)
+    sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()
     scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});ballMap.dispose();renderer.dispose()
   }}

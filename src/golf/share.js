@@ -1,4 +1,5 @@
-import { tidelineFull, rankedCourses } from './course.js'
+import { practiceRoute, rankedCourses } from './course.js'
+import { survey } from './headland.js'
 import { holeArt } from './hole-art.js'
 
 const scoreText = (score, par) =>
@@ -11,7 +12,7 @@ const scoreText = (score, par) =>
 export function scoreLink(course, round, date, origin = location.origin) {
   const url = new URL('/', origin)
   const hole = course.holes[0]
-  const layout = tidelineFull.holes.find((h) => h.layout === hole.layout)?.layout
+  const layout = practiceRoute(hole.layout) && hole.layout
   if (date) url.searchParams.set('daily', date)
   else if (course.holes.length === 1 && layout) {
     url.searchParams.set('practice', layout)
@@ -47,7 +48,7 @@ export function sharedWind(params, count = 1) {
   )
     return winds
 }
-function drawCard(image, title, subtitle, score) {
+function drawCard(image, title, subtitle, score, hole) {
   const canvas = document.createElement('canvas')
   canvas.width = 1200
   canvas.height = 630
@@ -65,7 +66,7 @@ function drawCard(image, title, subtitle, score) {
   ctx.fillStyle = '#ffcf63'
   ctx.fillRect(60, 65, 70, 7)
   ctx.font = 'italic 800 46px "Barlow Condensed"'
-  ctx.fillText('ASTRALINKS   /   COASTAL GOLF', 60, 135)
+  ctx.fillText(survey(hole)?.alpine ? 'ASTRALINKS   /   TIMBERFALL RIDGE' : 'ASTRALINKS   /   COASTAL GOLF', 60, 135)
   ctx.fillStyle = '#fff6d7'
   ctx.font = 'italic 800 98px "Barlow Condensed"'
   ctx.fillText(title.toUpperCase(), 58, 285, 1060)
@@ -126,7 +127,7 @@ export function addSharing(wrap, course, round, date) {
       await Promise.all([image.decode(), document.fonts.ready])
       const a = document.createElement('a')
       a.download = 'AstraLinks-' + (date || 'scorecard') + '.png'
-      a.href = drawCard(image, title, subtitle, result).toDataURL('image/png')
+      a.href = drawCard(image, title, subtitle, result, course.holes[round.hole]).toDataURL('image/png')
       a.click()
     } catch {
       note.textContent = 'Could not save the card. Try sharing the score instead.'

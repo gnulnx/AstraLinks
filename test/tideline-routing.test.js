@@ -64,7 +64,7 @@ test('completed routes unlock rankings and challenges without changing the daily
     const scores = course.holes.map((h) => h.par)
     const url = new URL(scoreLink(course, { winds, players: [{ scores }] }, null, origin))
     assert.equal(url.searchParams.get('course') || 'tideline', id)
-    assert.equal(Number(url.searchParams.get('beat')), id === 'full' ? 72 : 36)
+    assert.equal(Number(url.searchParams.get('beat')), course.holes.length === 18 ? 72 : 36)
     assert.deepEqual(sharedWind(url.searchParams, course.holes.length), winds)
   }
 })

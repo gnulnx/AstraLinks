@@ -64,6 +64,7 @@ export function courseCamera(
   tee,
   bay = false,
   pin,
+  alpine = false,
 ) {
   const portrait = 1 - smooth(aspect, 0.52, 1.35)
   if (mode === 'flyover') {
@@ -107,6 +108,13 @@ export function courseCamera(
     pitch += overview * mix(0.073, 0.083, address)
     fov += 5 * address
   }
+  // Keep the plunge green above the lip while retaining the golfer in frame.
+  if (alpine) pitch -= 0.07 * address
+  if (alpine && address && height(tee.x, tee.z) - height(pin.x, pin.z) > 80) {
+    lift += 8.1 * address
+    pitch += (0.41 - portrait * 0.09 + .048 * smooth(aspect,1.9,2.2)) * address
+    fov += 22 * address
+  }
   let y = ground
   if (mode === 'flight' && shot) {
     const flown = Math.hypot(ball.x - shot.from.x, ball.z - shot.from.z)
@@ -142,6 +150,34 @@ export function courseCamera(
   return fov
 }
 
+// A convex bank between the camera and a ball in a hollow can hide the
+// ball even with perfect turf. Test the final sightline after camera easing.
+export function clearGroundView(eye, ball, height) {
+  const dx = eye.x - ball.x, dz = eye.z - ball.z
+  const steps = Math.min(60, Math.ceil(Math.hypot(dx, dz) / 0.3))
+  for (let i = 1; i <= steps; i++) {
+    const u = i / steps
+    const ground = height(ball.x + dx * u, ball.z + dz * u)
+    const clearance = ground + 0.05 - (ball.y + (eye.y - ball.y) * u)
+    if (clearance > 0) eye.y += clearance / u
+  }
+}
+
+// At the tee the gaze is directly above the ball. Fit it above the measured
+// swing panel, sharing the correction between tilt and a wider mountain view.
+export function frameTee(eye, look, fov, ball, minY) {
+  const span = Math.hypot(eye.x - ball.x, eye.z - ball.z)
+  const pitch = Math.atan2(eye.y - look.y, span)
+  const toBall = Math.atan2(eye.y - ball.y, span)
+  const half = fov * Math.PI / 360
+  const missing = toBall + Math.atan(minY * Math.tan(half)) - pitch
+  if (missing <= 0) return fov
+  const wider = half + Math.min(0.1, missing * 0.7)
+  const tilt = toBall + Math.atan(minY * Math.tan(wider))
+  look.y = eye.y - span * Math.tan(tilt)
+  return wider * 360 / Math.PI
+}
+
 // Survey shots use independent camera and target tracks in yards above ground.
 export function headlandPass({ plan, height }) {
   const eyePath = new CatmullRomCurve3(plan.flight.map(([x, y, n]) => V(x, height(x, -n) + y, -n)))
@@ -154,9 +190,12 @@ export function headlandPass({ plan, height }) {
     eyePath.getPoint(t, eye)
     targetPath.getPoint(t, look)
     const underArch = plan.layout === 'cathedral' ? smooth(t, 0.32, 0.5) * (1 - smooth(t, 0.73, 0.86)) : 0
-    eye.y += portrait * smooth(t, 0, 0.3) * 48 * (1 - underArch)
+    const underRoof = plan.layout === 'boathouse' ? 1 - smooth(t, 0.34, 0.52) : 0
+    eye.y += portrait * smooth(t, 0, 0.3) * 48 * (1 - underArch) * (1 - underRoof)
+    if (plan.alpine) eye.y = Math.max(eye.y, height(eye.x, eye.z) + 1.5)
     return 38 + smooth(t, 0, 0.3) * 16 + portrait * 20
   }
+  pass.alpine = plan.alpine
   pass.pin = plan.hole.pin
   return pass
 }

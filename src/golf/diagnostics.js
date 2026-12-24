@@ -21,7 +21,7 @@ export function redactText(value, maxLen = 160) {
   return value.replace(SECRET_PATTERN, '[redacted]').slice(0, maxLen)
 }
 
-const KNOWN_COURSES = new Set(['tideline', 'back', 'full', 'stock', 'daily'])
+const KNOWN_COURSES = new Set(['tideline', 'back', 'full', 'stock', 'daily', 'timberfall', 'timberback', 'timberfull'])
 const KNOWN_PRACTICE = new Set([
   'stormbreak',
   'narrows',
@@ -41,6 +41,8 @@ const KNOWN_PRACTICE = new Set([
   'staircase',
   'glass',
   'lastlight',
+  'firstcar', 'moraine', 'meadow', 'trestle', 'logjam', 'fork', 'spillway', 'boathouse', 'veil',
+  'midstation', 'needle', 'snowmelt', 'plunge', 'cloudbreak', 'spine', 'switchback', 'stillwater', 'homeward',
 ])
 
 // Endpoint-specific query parameter validation: rejects hex tokens/codes and unknown IDs,
@@ -116,6 +118,7 @@ function defaultMeta() {
     quality: 'high',
     pixelRatio: null,
     drawingBuffer: null,
+    ballNdc: null,
     shadowsEnabled: null,
     renderGuardArmed: false,
     renderGuardActive: false,
@@ -203,6 +206,10 @@ export function createDiagnostics({
         Math.round(patch.drawingBuffer[0]),
         Math.round(patch.drawingBuffer[1]),
       ]
+    }
+    if (patch.ballNdc !== undefined) {
+      const point = patch.ballNdc
+      meta.ballNdc = Array.isArray(point) && point.length === 3 && point.every(Number.isFinite) ? [...point] : null
     }
     if (typeof patch.shadowsEnabled === 'boolean') meta.shadowsEnabled = patch.shadowsEnabled
     if (typeof patch.renderGuardArmed === 'boolean') meta.renderGuardArmed = patch.renderGuardArmed
@@ -329,6 +336,7 @@ export function createDiagnostics({
       quality: m.quality,
       pixelRatio: m.pixelRatio,
       drawingBuffer: m.drawingBuffer,
+      ballNdc: m.ballNdc,
       shadowsEnabled: m.shadowsEnabled,
       renderGuardArmed: m.renderGuardArmed,
       renderGuardActive: m.renderGuardActive,

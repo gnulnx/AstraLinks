@@ -747,7 +747,10 @@ export function rankings(menu, start, practice) {
     }
   }
 
-  const tabs = { tideline: 'Front 9', back: 'Back 9', full: 'Full 18' }
+  const tabs = {
+    tideline: 'Tideline Front', back: 'Tideline Back', full: 'Tideline 18',
+    timberfall: 'Timberfall Front', timberback: 'Timberfall Back', timberfull: 'Timberfall 18',
+  }
   for (const [value, course] of official) {
     const btn = document.createElement('button')
     btn.value = value

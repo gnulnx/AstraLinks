@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { localFeatures } from '../features.js'
 import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
+import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
 
 test('local-only features cannot be turned on by hosted environment flags', () => {
   for (const mode of ['production', 'standalone', 'sites']) {
@@ -43,32 +44,7 @@ test('hosted board migration, daily race, score replay, recovery and cleanup', a
   t.after(() => conn.close())
   conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
   conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
-  // Run the actual Worker queries against SQLite using the D1 method signatures.
-  const db = {
-    prepare(sql) {
-      return {
-        bind(...args) {
-          const q = conn.prepare(sql)
-          return {
-            first: () => q.get(...args),
-            run: () => q.run(...args),
-            all: () => ({ results: q.all(...args) }),
-          }
-        },
-      }
-    },
-    batch(list) {
-      conn.exec('BEGIN')
-      try {
-        const results = list.map((q) => q.all())
-        conn.exec('COMMIT')
-        return results
-      } catch (error) {
-        conn.exec('ROLLBACK')
-        throw error
-      }
-    },
-  }
+  const db = makeD1Shim(conn)
   let token = ''
   async function api(path, body, status = 200) {
     const response = await worker.fetch(
