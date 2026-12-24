@@ -68,6 +68,7 @@ try {
           wind: { heading: Math.PI / 2, mph: 8 },
           club,
           flyover,
+          postcard: true,
         }
         s.setHole(hole)
         s.render(hole.tee, aim, 0, options)

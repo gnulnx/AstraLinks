@@ -65,6 +65,44 @@ async function checkAddress(page, panorama) {
   await checkControls(page, '#exitGame #club #left #right #stop #spin #flyover #swing')
 }
 
+// Compare the projected ball on the first flyover frame with the active
+// address camera. A course postcard can show the same hole from far away.
+async function checkFlyover(page, capture, name) {
+  const read = () => page.evaluate(() =>
+    ['shotStats', 'angle', 'clubName', 'powerVal', 'wind'].map(id => document.getElementById(id).textContent))
+  const before = await read()
+  await page.evaluate(() => window.__astralinksPerf.enable())
+  await page.waitForFunction(() => window.__astralinksPerf.snapshot().ballNdc)
+  const [start, first] = await page.evaluate(async () => {
+    const snapshot = () => window.__astralinksPerf.snapshot()
+    const start = snapshot().ballNdc
+    document.getElementById('flyover').click()
+    const first = await new Promise(resolve => requestAnimationFrame(() => resolve(snapshot().ballNdc)))
+    return [start, first]
+  })
+  assert.ok(first.every((v, i) => Math.abs(v - start[i]) < 0.001), name + ' jumped at launch')
+  assert.ok(await page.isDisabled('#swing'))
+  await page.waitForFunction(([x, y]) => {
+    const { phase, ballNdc } = window.__astralinksPerf.snapshot()
+    return phase === 'flyover' && Math.hypot(ballNdc[0] - x, ballNdc[1] - y) > 0.25
+  }, start)
+  await capture('flyover-' + name)
+  await page.tap('#flyover')
+  await page.waitForSelector('#swing:enabled')
+  await page.waitForFunction(([x, y]) => {
+    const { phase, ballNdc } = window.__astralinksPerf.snapshot()
+    return phase !== 'flyover' && Math.hypot(ballNdc[0] - x, ballNdc[1] - y) < 0.01
+  }, start)
+  await page.evaluate(() => window.__astralinksPerf.disable())
+  assert.deepEqual(await read(), before)
+  if (name === 'fairway') {
+    await page.tap('#flyover')
+    await page.waitForSelector('#game.scouting')
+    await page.waitForSelector('#game:not(.scouting) #swing:enabled')
+    assert.deepEqual(await read(), before)
+  }
+}
+
 // Save and reload the real No. 11 shot inside this disposable browser profile.
 // A resumed hole must also fit the ball without the original flight animation.
 async function needleRecovery(page, url, capture) {
@@ -146,6 +184,7 @@ async function layupClubs(page, url, capture) {
       await pick(0)
       await check('Driver', '-1°', '95% suggested')
       await capture('fork-driver')
+      await checkFlyover(page, capture, 'fairway')
     } else {
       await check('5 Iron', '18°', '91% layup')
       await pick(0)
@@ -287,6 +326,7 @@ export async function checkPhone(page, url, sizes, directory) {
         assert.equal(await page.textContent('#powerVal'), '67% suggested')
       }
       await capture('tee-' + hole.layout)
+      if (hole.layout === 'snowmelt') await checkFlyover(page, capture, 'tee')
     }
     console.log('Checking saved recovery, Tideline, putting and Bell Meadow')
     await needleRecovery(page, url, capture)

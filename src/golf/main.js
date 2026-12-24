@@ -22,6 +22,7 @@ import { roundDisplay, clubPicker } from './display.js'
 import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './swing.js'
 import { hudBounds } from './greenside.js'
 import { createScene, HOLE_FLYOVER_MS } from './scene.js'
+import { flyoverClock } from './flyover.js'
 import { isCoastal } from './cove.js'
 import { survey } from './headland.js'
 import { tideline, practiceRoute, coastalNine, distance, lie, bearing, holeNumber, rankedCourses } from './course.js'
@@ -128,7 +129,7 @@ let course = tideline,
   club = 0,
   spin = 'none',
   flight = null,
-  flyoverStart = null,
+  flyoverProgress = null,
   loadedHole = -1,
   swingState = null,
   puttScale = null,
@@ -450,10 +451,10 @@ const hole = () => course.holes[round.hole]
 const player = () => round.players[round.active]
 const canPreview = () =>
   !tv.active && !flight && !waitingForSettle && !lock && round?.stage === 'play' && (!socket || phase === 'ready')
-const ownTurn = () => canPreview() && flyoverStart === null && (!socket || seat === round.active)
+const ownTurn = () => canPreview() && flyoverProgress === null && (!socket || seat === round.active)
 function updateControls() {
   hud.controls(club === 5 && Boolean(round), !ownTurn() || Boolean(swingState))
-  $('game').classList.toggle('scouting', Boolean(round && flyoverStart !== null))
+  $('game').classList.toggle('scouting', Boolean(round && flyoverProgress !== null))
   $('game').classList.toggle('tracking', Boolean(round && flight))
   const canSwing = ownTurn()
   $('swing').disabled = !canSwing
@@ -466,11 +467,11 @@ function updateControls() {
   if ($('club').disabled) bag.close()
   const flyoverButton = $('flyover')
   flyoverButton.disabled = Boolean(lab) || !canPreview() || Boolean(swingState)
-  flyoverButton.querySelector('span').textContent = flyoverStart === null ? 'Fly over hole' : 'End flyover'
+  flyoverButton.querySelector('span').textContent = flyoverProgress === null ? 'Fly over hole' : 'End flyover'
 }
 function stopFlyover() {
-  if (flyoverStart === null) return
-  flyoverStart = null
+  if (flyoverProgress === null) return
+  flyoverProgress = null
   updateControls()
   if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({ preventScroll: true })
 }
@@ -866,17 +867,10 @@ function animate(now) {
         sync()
       }
     }
-  } else if (flyoverStart !== null) {
-    const progress = (now - flyoverStart) / HOLE_FLYOVER_MS
-    if (progress >= 1) stopFlyover()
-    else {
-      mode = 'flyover'
-      flyover = Math.max(0, progress)
-    }
   }
   if (reading && !flight) chart.animate()
   const swingActive = Boolean(swingState)
-  const animating = Boolean(flight || flyoverStart !== null)
+  const animating = Boolean(flight || flyoverProgress !== null)
   const decision = renderGuard.shouldRender3D(now, {
     swingActive,
     animating,
@@ -886,6 +880,14 @@ function animate(now) {
   if (decision.render) {
     forceRenderOnce = false
     const renderStart = diagnostics.enabled ? performance.now() : 0
+    if (!flight && flyoverProgress) {
+      const progress = flyoverProgress(now)
+      if (progress >= 1) stopFlyover()
+      else {
+        mode = 'flyover'
+        flyover = progress
+      }
+    }
     scene.render(ball, direction, now / 1000, {
       mode,
       lowView: reading && hud.low && mode !== 'flyover' && mode !== 'sunset',
@@ -921,7 +923,7 @@ function animate(now) {
       ? 'swing:' + swingState.phase
       : flight
         ? 'flight'
-        : flyoverStart !== null
+        : flyoverProgress !== null
           ? 'flyover'
           : round.stage
     diagnostics.updateContext({
@@ -1218,10 +1220,10 @@ swingButton.oncontextmenu = (event) => event.preventDefault()
 $('flyover').onclick = () => {
   renderGuard.markInteractive(performance.now())
   forceRenderOnce = true
-  if (flyoverStart !== null) {
+  if (flyoverProgress !== null) {
     stopFlyover()
   } else if (canPreview() && !swingState && !modal.open) {
-    flyoverStart = performance.now()
+    flyoverProgress = flyoverClock(HOLE_FLYOVER_MS)
     updateControls()
   }
 }
@@ -1272,11 +1274,11 @@ document.addEventListener('keydown', (e) => {
     if (!e.repeat) display.change()
     return
   }
-  if (e.key === 'Escape' && display.full() && !swingState && flyoverStart === null) {
+  if (e.key === 'Escape' && display.full() && !swingState && flyoverProgress === null) {
     display.exit()
     return
   }
-  if (e.key === 'Escape' && flyoverStart !== null) {
+  if (e.key === 'Escape' && flyoverProgress !== null) {
     e.preventDefault()
     stopFlyover()
     return
