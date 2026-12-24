@@ -69,7 +69,7 @@ test('rankings reserve handles, verify rounds and keep tied best scores across r
     assert.equal(result.score, shots.length)
     assert.deepEqual((await api(id)).rows.map((r) => r.name), [a.name])
   }
-  assert.deepEqual((await api('tideline')).rows, [])
+  assert.deepEqual((await api('tideline')).rows, [{ name: a.name, rank: 1, score: 108 }])
 })
 
 test('hole boards verify strokes, share physical holes, and retain only their highest-quality clip', async (t) => {

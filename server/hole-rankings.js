@@ -1,4 +1,5 @@
-import { rankedCourses, practiceRoute } from '../src/golf/course.js'
+import { rankedCourses } from '../src/golf/course.js'
+import { splitBoards } from '../src/golf/competition.js'
 import { newRound, nextHole, takeShot } from '../src/golf/round.js'
 
 const maxStrokes = 12
@@ -12,10 +13,9 @@ export function rankedHole(id, index, daily) {
   const hole = (daily?.course || rankedCourses.get(id))?.holes[index]
   if (!hole) return
   if (daily) return { key: 'tideline:' + daily.index, hole }
-  if (rankedCourses.get(id).holes.length === 18) {
-    return { key: practiceRoute(hole.layout) + ':' + (index % 9), hole }
-  }
-  return { key: id + ':' + index, hole }
+  const nines = splitBoards(id)
+  const board = nines ? (index < 9 ? nines.front : nines.back) : id
+  return { key: board + ':' + (index % 9), hole }
 }
 
 export function queryHoleIndex(value) {
@@ -253,14 +253,112 @@ export function evaluateFinishSubmission(game, course, shots, expectedScore) {
   }
 }
 
-export function checkpointHole(game, index, cleanShots) {
-  const expected = game.completedHoles ?? 0
-  if (game.done || game.result || index !== expected || !Array.isArray(cleanShots)) return false
-  const holeShots = Array.isArray(game.holeShots) ? game.holeShots.slice(0, expected) : []
-  holeShots.push(cleanShots)
-  game.holeShots = holeShots
-  game.completedHoles = expected + 1
-  return true
+// Both storage engines commit the same verified changes. The snapshot being
+// changed here is private to the request until its ticket and revision win.
+export function prepareRankedSubmission(game, course, hole, { index, shots, score }) {
+  const checked = hole
+    ? evaluateHoleSubmission(game, course, hole, index, shots)
+    : evaluateFinishSubmission(game, course, shots, score)
+  if (!checked.ok) return checked
+  const holes = []
+  const posts = []
+  const previous = game.completedHoles ?? 0
+  // An active pre-upgrade ticket can already be sitting at the turn or
+  // final hole. Replaying its last acknowledgement should post it too.
+  const legacy = hole && !checked.finished && previous >= 9 && !game.holeScores
+  if (checked.idempotent && !legacy) {
+    // A delayed checkpoint can also repair a missing legacy hole record.
+    if (checked.finished) holes.push({ hole, result: checked.result })
+    return { ok: true, changed: false, holes, posts }
+  }
+  if (hole) {
+    // Pre-upgrade saves have verified shots but no per-hole stroke totals.
+    // Count penalties and pickups by replay, never by counting swing inputs.
+    if (!game.holeScores) {
+      game.holeScores = Array.from({ length: previous }, (_, i) =>
+        replayHole(course.holes[i], game.winds[i], game.holeShots?.[i])?.score,
+      )
+    }
+    if (
+      game.holeScores.length !== previous ||
+      (game.holeShots?.length ?? 0) !== previous ||
+      !game.holeScores.every(Number.isInteger)
+    )
+      return { ok: false, status: 409, code: 'conflict', error: 'Previous holes could not be verified.' }
+    if (!checked.idempotent) {
+      game.holeShots ??= []
+      game.holeShots.push(checked.cleanShots)
+      game.holeScores.push(checked.result.score)
+    }
+    holes.push({ hole, result: checked.result })
+  } else {
+    game.holeShots = checked.holeShots
+    game.holeScores = checked.holeResults.map((result) => result.score)
+    for (let i = previous; i < course.holes.length; i++) {
+      holes.push({ hole: rankedHole(game.id, i), result: checked.holeResults[i] })
+    }
+  }
+  game.completedHoles = game.holeScores.length
+  const total = (start, end) => game.holeScores.slice(start, end).reduce((a, b) => a + b, 0)
+  const nines = splitBoards(game.id)
+  function bank(side, first) {
+    if (game.completedHoles < first + 9 || game.splits?.[side]) return
+    game.splits ??= {}
+    const split = { id: nines[side], strokes: total(first, first + 9) }
+    game.splits[side] = split
+    posts.push({ ...split, side })
+  }
+  if (nines) {
+    bank('front', 0)
+    bank('back', 9)
+  }
+  if (game.completedHoles === course.holes.length) {
+    game.done = true
+    game.finalScore = total(0, game.completedHoles)
+    posts.push({ id: game.id, strokes: game.finalScore })
+  }
+  return { ok: true, changed: true, holes, posts }
+}
+
+// The achievement belongs to this ticket. The best score and rank are live,
+// since a different round may have improved a nine in the meantime.
+export function rankedResults(game, best) {
+  const report = {}
+  if (game.done || game.result) {
+    const personal = best(game.id)
+    const improved = Boolean(game.improved ?? game.result?.improved)
+    report.result = { ...personal, improved: improved && personal.score === game.finalScore }
+  }
+  if (game.splits) {
+    report.splits = {}
+    for (const [side, split] of Object.entries(game.splits)) {
+      const { id, strokes } = split
+      const { score, rank } = best(id)
+      report.splits[side] = { id, strokes, score, rank, improved: Boolean(split.improved) && score === strokes }
+    }
+  }
+  return report
+}
+
+export function rankedReply(game, best, index, standings) {
+  const report = rankedResults(game, best)
+  if (!standings) {
+    // A pre-upgrade finish can be retried after losing its reply. Only a
+    // matching transcript reaches here, and it never creates historical PBs.
+    if (splitBoards(game.id) && !game.holeScores && !game.splits)
+      return { ...report.result, legacyTotalOnly: true }
+    return { ...report.result, splits: report.splits }
+  }
+  return {
+    ...standings,
+    checkpoint: {
+      index,
+      completedHoles: game.completedHoles ?? game.winds.length,
+      holes: game.winds.length,
+      acknowledged: true,
+    },
+    ...report,
+  }
 }
 
 export function activeRankedSummary(game, course, includeTicket = false) {
@@ -273,7 +371,7 @@ export function activeRankedSummary(game, course, includeTicket = false) {
 }
 
 export function publicGame(game) {
-  const { highlight, holeShots, revision, finalScore, ...response } = game
+  const { highlight, holeShots, holeScores, revision, finalScore, splits, ...response } = game
   if (Array.isArray(holeShots)) {
     response.shots = holeShots.flat()
     response.completedHoles = game.completedHoles ?? holeShots.length

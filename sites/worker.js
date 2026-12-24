@@ -1,22 +1,22 @@
 import { dailyHole } from '../src/golf/daily.js'
 import { rankedCourses as courses } from '../src/golf/course.js'
 import { newRound, nextHole, newWind } from '../src/golf/round.js'
-import { replay, handleError } from '../src/golf/verification.js'
+import { handleError } from '../src/golf/verification.js'
 import {
   activeRankedSummary,
-  checkpointHole,
   dailyHoleResult,
   dailySwing,
-  evaluateFinishSubmission,
-  evaluateHoleSubmission,
   holeBoard,
   holeCounts,
   holePersonal,
   holeRows,
   holeWrites,
+  prepareRankedSubmission,
   publicGame,
   queryHoleIndex,
   rankedHole,
+  rankedReply,
+  rankedResults,
   topShotReel,
   topShots,
 } from '../server/hole-rankings.js'
@@ -30,7 +30,7 @@ const reply = (body, status = 200) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 const fail = (msg, status = 400, extra = undefined) =>
   reply(extra ? { error: msg, ...extra } : { error: msg }, status)
-const expired = () => fail('Round expired. Reopen the board.', 409, { code: 'expired' })
+const expired = (name) => fail('Round expired. Reopen the board.', 409, { code: 'expired', name })
 const week = 7 * 86400000
 
 // Soft limits per running Worker. The database also checks the round revision
@@ -149,13 +149,22 @@ export async function rankings(request, db, route) {
   })
   const writeHole = (which, result, guard) =>
     holeWrites(which.key, player.id, result, guard).map(({ statement, values }) => sql(statement, ...values))
-  const best = () =>
+  const bestQuery = (id) =>
     sql(
       `SELECT name,score,1+(SELECT count(*) FROM rounds WHERE board=r.board AND score<r.score) AS rank
     FROM rounds r JOIN players ON players.id=r.player WHERE board=? AND player=? AND score IS NOT NULL`,
-      board,
+      id,
       player.id,
-    ).first()
+    )
+  const best = () => bestQuery(board).first()
+  function rankedReads(game) {
+    const ids = Object.values(game.splits || {}).map((split) => split.id)
+    if (game.done || game.result) ids.push(board)
+    return {
+      queries: ids.map(bestQuery),
+      lookup: (rows) => (id) => rows[ids.indexOf(id)].results[0],
+    }
+  }
   const get = () =>
     sql(
       'SELECT game,revision,score,updated FROM rounds WHERE board=? AND player=? AND updated>?',
@@ -222,7 +231,12 @@ export async function rankings(request, db, route) {
     const hasActive = Boolean(unexpired && parsed && !parsed.done && !parsed.result)
     if (body.resume === true) {
       if (!hasActive) return fail('No active ranked round to resume.', 409, { code: 'expired', name: player.name })
-      return reply({ ...publicGame(parsed), name: player.name })
+      const { queries, lookup } = rankedReads(parsed)
+      const guard = guardRound('r.revision=?', existingRow.revision)
+      const [active, ...rows] = await db.batch([sql(guard.statement, ...guard.values), ...queries])
+      if (!active.results.length)
+        return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
+      return reply({ ...publicGame(parsed), ...rankedResults(parsed, lookup(rows)), name: player.name })
     }
     const discardTicket = typeof body.discardTicket === 'string' ? body.discardTicket : null
     if (hasActive && discardTicket !== parsed.ticket) {
@@ -311,130 +325,101 @@ export async function rankings(request, db, route) {
     if (!discarded) return fail('This round changed. Reopen the board.', 409, { code: 'conflict' })
     return reply({ id, ticket, name: player.name, discarded: true })
   }
-  if (!current) return expired()
+  if (!current) return expired(player.name)
   const game = JSON.parse(current.game)
-  if (game.ticket !== body.ticket) return expired()
-  if (hole) {
-    const evalResult = evaluateHoleSubmission(game, course, hole, index, body.shots)
-    if (!evalResult.ok) {
-      return fail(evalResult.error, evalResult.status, {
-        code: evalResult.code,
-        ...(evalResult.completedHoles !== undefined ? { completedHoles: evalResult.completedHoles } : {}),
-      })
+  if (game.ticket !== body.ticket) return expired(player.name)
+  if (!daily && (hole || action === 'finish')) return submitRanked(current, game)
+
+  async function submitRanked(current, game, retry = true) {
+    const previous = game.completedHoles ?? 0
+    const submission = prepareRankedSubmission(game, course, hole, body)
+    if (!submission.ok) {
+      const { error, status, code, completedHoles } = submission
+      return fail(error, status, { code, completedHoles })
     }
-    if (evalResult.idempotent) {
-      if (evalResult.finished) {
-        // Legitimate delayed retry matching the finished round's verified hole shots.
-        const guard = guardRound("json_extract(r.game,'$.ticket')=?", body.ticket)
-        const writes = writeHole(hole, evalResult.result, guard)
-        const [active, ...results] = await db.batch([
-          sql(guard.statement, ...guard.values),
-          ...writes,
-          ...holeReads(),
-        ])
-        if (!active.results.length) return expired()
-        const [rows, counts, personal] = results.slice(writes.length)
-        return reply({
-          ...holeBoard(rows.results, counts.results, player, personal?.results[0]),
-          checkpoint: {
-            index,
-            completedHoles: evalResult.completedHoles,
-            holes: course.holes.length,
-            acknowledged: true,
-          },
-        })
+    const writes = []
+    let guard
+    if (submission.changed) {
+      const revision = secret()
+      guard = guardRound('r.revision=?', revision)
+      // A full round can improve a nine between reading it and committing its
+      // own finish, without changing that nine's revision. Compare against the
+      // live scores inside the batch, including the flags saved for retries.
+      const marks = []
+      const values = [JSON.stringify(game)]
+      for (const { id, strokes, side } of submission.posts) {
+        marks.push('?,NOT EXISTS (SELECT 1 FROM rounds WHERE board=? AND player=? AND score<=?)')
+        values.push(side ? '$.splits.' + side + '.improved' : '$.improved', id, player.id, strokes)
       }
-      // H9: Verify authenticated player, ticket, and revision inside the duplicate-ack batch.
-      const activeGuard = guardRound(
-        "r.revision=? AND json_extract(r.game,'$.ticket')=?",
-        current.revision,
-        body.ticket,
-      )
-      const [stillActive, rows, counts, personal] = await db.batch([
-        sql(activeGuard.statement, ...activeGuard.values),
-        ...holeReads(),
-      ])
-      if (!stillActive.results.length) {
-        const stillAuth = await sql('SELECT id FROM players WHERE id=? AND token=?', player.id, key).first()
-        if (!stillAuth) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
-        return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
+      const data = marks.length ? 'json_set(?,' + marks.join(',') + ')' : '?'
+      const score = game.finalScore ?? null
+      writes.push(sql(
+        `UPDATE rounds SET revision=?,updated=?,game=${data},
+          score=CASE WHEN ? IS NULL THEN score WHEN score IS NULL THEN ? ELSE min(score,?) END
+        WHERE board=? AND player=? AND revision=? AND json_extract(game,'$.ticket')=?
+          AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?)
+        RETURNING json_extract(game,'$.improved') AS improved, json_extract(game,'$.splits') AS splits`,
+        revision, Date.now(), ...values, score, score, score, board, player.id, current.revision, body.ticket, key,
+      ))
+      // A score-only row has no resumable game. On conflict preserve every
+      // field of the separate nine-hole round, including its revision.
+      for (const { id, strokes, side } of submission.posts) {
+        if (!side) continue
+        writes.push(sql(
+          `INSERT INTO rounds(board,player,revision,updated,game,score)
+          SELECT ?,?,?,0,'{}',? WHERE EXISTS (${guard.statement})
+          ON CONFLICT(board,player) DO UPDATE SET score=excluded.score
+          WHERE rounds.score IS NULL OR excluded.score<rounds.score`,
+          id, player.id, secret(), strokes, ...guard.values,
+        ))
       }
-      return reply({
-        ...holeBoard(rows.results, counts.results, player, personal?.results[0]),
-        checkpoint: {
-          index,
-          completedHoles: evalResult.completedHoles,
-          holes: course.holes.length,
-          acknowledged: true,
-        },
-      })
+    } else {
+      guard = guardRound("r.revision=? AND json_extract(r.game,'$.ticket')=?", current.revision, body.ticket)
+      writes.push(sql(guard.statement, ...guard.values))
     }
-    if (!checkpointHole(game, index, evalResult.cleanShots)) {
+    for (const { hole, result } of submission.holes) writes.push(...writeHole(hole, result, guard))
+    const { queries, lookup } = rankedReads(game)
+    const results = await db.batch([...writes, ...queries, ...(hole ? holeReads() : [])])
+    const accepted = results[0].results[0]
+    if (!accepted) {
+      const stillAuth = await sql('SELECT id FROM players WHERE id=? AND token=?', player.id, key).first()
+      if (!stillAuth) return fail('Open rankings and sign in again.', 401, { code: 'auth' })
+      // A matching checkpoint or finish may have won while we replayed.
+      // Revalidate once against that longer history, never a new ticket.
+      if (retry) {
+        const latest = await get()
+        const fresh = latest && JSON.parse(latest.game)
+        if (!hole && (!fresh || fresh.ticket !== body.ticket)) return expired(player.name)
+        if (fresh?.ticket === body.ticket && fresh.completedHoles > previous)
+          return submitRanked(latest, fresh, false)
+      }
       return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
     }
-    const nextRevision = secret()
-    const updateRound = sql(
-      `UPDATE rounds SET revision=?,updated=?,game=?
-      WHERE board=? AND player=? AND revision=? AND json_extract(game,'$.ticket')=?
-      AND EXISTS (SELECT 1 FROM players WHERE id=rounds.player AND token=?) RETURNING player`,
-      nextRevision,
-      Date.now(),
-      JSON.stringify(game),
-      board,
-      player.id,
-      current.revision,
-      body.ticket,
-      key,
-    )
-    // Couple hole leaderboard writes to the exact new revision so checkpoint and
-    // hole standings commit together or neither commits.
-    const guard = guardRound('r.revision=?', nextRevision)
-    const writes = writeHole(hole, evalResult.result, guard)
-    const [updated, ...results] = await db.batch([updateRound, ...writes, ...holeReads()])
-    if (!updated.results.length) {
-      return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
+    if (submission.changed) {
+      game.improved = accepted.improved
+      if (accepted.splits) game.splits = JSON.parse(accepted.splits)
     }
-    const [rows, counts, personal] = results.slice(writes.length)
-    return reply({
-      ...holeBoard(rows.results, counts.results, player, personal?.results[0]),
-      checkpoint: {
-        index,
-        completedHoles: evalResult.nextCompletedHoles,
-        holes: course.holes.length,
-        acknowledged: true,
-      },
-    })
+    const [rows, counts, personal] = results.slice(writes.length + queries.length)
+    const standings = hole && holeBoard(rows.results, counts.results, player, personal.results[0])
+    return reply(rankedReply(game, lookup(results.slice(writes.length)), index, standings))
   }
-  let score
+
+  if (!daily || action !== 'shot') return fail('Invalid action', 404, { code: 'invalid' })
+  if (game.last && game.round.turn === body.turn + 1) {
+    if (game.done) game.result = { ...(await best()), improved: true }
+    return reply(publicGame(game))
+  }
+  const input = body.input
+  if (game.done || game.round.turn !== body.turn || !Number.isFinite(input?.timing))
+    return expired()
+  if (!dailySwing(course, game, input)) return fail('Invalid swing', 422, { code: 'invalid' })
   let dailyResult
-  let finishEval
-  let prevCompletedHoles = 0
-  if (daily && action === 'shot') {
-    if (game.last && game.round.turn === body.turn + 1) {
-      if (game.done) game.result = { ...(await best()), improved: true }
-      return reply(publicGame(game))
-    }
-    const input = body.input
-    if (game.done || game.round.turn !== body.turn || !Number.isFinite(input?.timing))
-      return expired()
-    if (!dailySwing(course, game, input)) return fail('Invalid swing', 422, { code: 'invalid' })
-    if (game.round.stage === 'card') {
-      dailyResult = dailyHoleResult(daily, game)
-      score = dailyResult.score
-      nextHole(course, game.round)
-    }
-  } else if (!daily && action === 'finish') {
-    finishEval = evaluateFinishSubmission(game, course, body.shots, body.score)
-    if (!finishEval.ok) return fail(finishEval.error, finishEval.status, { code: finishEval.code })
-    if (finishEval.idempotent && game.done) return reply({ ...(await best()), improved: game.improved })
-    prevCompletedHoles = game.completedHoles ?? 0
-    score = finishEval.score
-    game.holeShots = finishEval.holeShots
-    game.completedHoles = course.holes.length
-    game.finalScore = score
-  } else return fail('Invalid action', 404, { code: 'invalid' })
-  game.done = Boolean(score)
-  game.improved = game.done && (current.score === null || score < current.score)
+  if (game.round.stage === 'card') {
+    dailyResult = dailyHoleResult(daily, game)
+    nextHole(course, game.round)
+  }
+  game.done = Boolean(dailyResult)
+  game.improved = game.done && (current.score === null || dailyResult.score < current.score)
   const revision = secret()
   const update = sql(
     `UPDATE rounds SET revision=?,updated=?,game=?,score=?
@@ -443,7 +428,7 @@ export async function rankings(request, db, route) {
     revision,
     Date.now(),
     JSON.stringify(game),
-    game.improved ? score : current.score,
+    game.improved ? dailyResult.score : current.score,
     board,
     player.id,
     current.revision,
@@ -455,23 +440,11 @@ export async function rankings(request, db, route) {
     const writes = writeHole(rankedHole('daily', 0, daily), dailyResult, guard)
     const [result] = await db.batch([update, ...writes])
     updated = result.results[0]
-  } else if (finishEval?.holeResults) {
-    // B4: Atomically populate any uncheckpointed individual-hole leaderboard entries in the finish batch.
-    const guard = guardRound('r.revision=?', revision)
-    const holeWriteStatements = []
-    for (let h = prevCompletedHoles; h < course.holes.length; h++) {
-      const entry = rankedHole(id, h)
-      if (entry && finishEval.holeResults[h]) {
-        holeWriteStatements.push(...writeHole(entry, finishEval.holeResults[h], guard))
-      }
-    }
-    const [result] = await db.batch([update, ...holeWriteStatements])
-    updated = result.results[0]
   } else updated = await update.first()
   if (!updated)
     return fail('This round changed in another tab. Reopen the board.', 409, { code: 'conflict' })
   if (game.done) game.result = { ...(await best()), improved: game.improved }
-  return reply(daily ? publicGame(game) : game.result)
+  return reply(publicGame(game))
 }
 
 export default {
