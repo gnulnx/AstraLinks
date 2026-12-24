@@ -64,6 +64,7 @@ export function setupShot(h, p, rise = 0) {
       bearing(p, target) +
       (line === undefined ? 0 : (Math.round(line - (bearing(p, h.pin) * 180) / Math.PI) * Math.PI) / 180),
     club: Math.max(i, 0),
+    waypoint,
   }
 }
 export function newRound(course, count = 1, wind = newWind()) {

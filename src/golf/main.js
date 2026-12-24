@@ -123,6 +123,8 @@ let course = tideline,
   scene,
   screen = 'lobby',
   aim = 0,
+  aimAdjusted = false,
+  shotSetup = null,
   club = 0,
   spin = 'none',
   flight = null,
@@ -149,9 +151,16 @@ const hud = puttingHud(() => {
 })
 const display = roundDisplay($('game'), $('fullscreen'))
 const bag = clubPicker($('club'), $('clubList'), clubs, chooseClub)
+// A route waypoint belongs to the recommended club. Other clubs play
+// to the flag, even when the club is too short and the meter caps at 100%.
+function layupTarget() {
+  return club === shotSetup?.club ? shotSetup.waypoint : null
+}
 function chooseClub(index) {
   if (lab) return
   club = index
+  if (shotSetup?.waypoint && !aimAdjusted)
+    aim = layupTarget() ? shotSetup.aim : bearing(player().ball, hole().pin)
   if (club === 5) spin = 'none'
   renderGuard.markInteractive(performance.now())
   updateControls()
@@ -248,7 +257,7 @@ function switchScreen(s) {
   for (const id of builderEnabled ? ['lobby', 'game', 'editor'] : ['lobby', 'game']) $(id).hidden = id !== s
 }
 let challengeTarget = null
-let sandSave = false
+let openingDrive = null
 let trainDrill = false
 const crossingPractice = () => trainDrill && !ranked && !socket && course.practice && hole().layout === 'trestle'
 const menu = clubhouse(
@@ -257,7 +266,7 @@ const menu = clubhouse(
     course = selection
     showRegion(course.holes[0])
     challengeTarget = null
-    sandSave = false
+    openingDrive = null
     trainDrill = false
     sharedWinds = null
   },
@@ -266,9 +275,14 @@ const menu = clubhouse(
 menu.load(params.get('course'), params.get('practice'))
 sharedWinds = sharedWind(params, course.holes.length)
 if (course.practice && course.holes[0].layout === 'meadow' && params.get('drill') === 'sand' && !sharedWinds) {
-  sandSave = true
+  openingDrive = { mph: 8, heading: 90, degrees: -7, club: 2, power: 0.85 }
   $('soloLabel').textContent = 'Play sand save'
   $('details').textContent = 'Watch the tee shot, then play out of the bunker.'
+}
+if (course.practice && course.holes[0].layout === 'fork' && params.get('drill') === 'approach' && !sharedWinds) {
+  openingDrive = { mph: 15, heading: 321, degrees: -8, club: 0, power: 0.995 }
+  $('soloLabel').textContent = 'Play the approach'
+  $('details').textContent = 'Lay up with the 8 iron or switch to driver for the 235-yard approach.'
 }
 if (course.practice && course.holes[0].layout === 'trestle' && params.get('drill') === 'train' && !sharedWinds) {
   trainDrill = true
@@ -461,6 +475,7 @@ function stopFlyover() {
   if (document.activeElement === $('flyover') && ownTurn()) $('swing').focus({ preventScroll: true })
 }
 function aimChange(degrees) {
+  aimAdjusted = true
   aim += (degrees * (club === 5 && hud.settings.fine ? 0.5 : 1) * Math.PI) / 180
   renderGuard.markInteractive(performance.now())
   scene?.markShadowDirty(350)
@@ -482,7 +497,7 @@ function updateSwing(position = CENTER, shownPower = suggestedPower) {
   }
   $('swingNeedle').style.left = position * 100 + '%'
   const percent = Math.round(shownPower * 100) + '%'
-  $('powerVal').value = phase === 'idle' ? percent + ' suggested' : percent
+  $('powerVal').value = phase === 'idle' ? percent + (layupTarget() ? ' layup' : ' suggested') : percent
 }
 function resetSwing(hint) {
   const wasSwinging = Boolean(swingState)
@@ -499,7 +514,7 @@ function suggestPower() {
   const { ball } = player(),
     h = hole()
   const plan = survey(h)
-  const target = plan?.aimPoint?.(ball.x, -ball.z) ?? h.pin
+  const target = layupTarget() ?? h.pin
   const rise = scene.elevationAt(target) - scene.elevationAt(ball)
   // The usual linear elevation allowance underestimates carry off the overlook.
   // Invert the flight parabola for a first bounce on the front apron.
@@ -569,7 +584,10 @@ function refresh(reset = true) {
   if (!canPreview()) stopFlyover()
   const rise = scene.elevationAt(h.pin) - scene.elevationAt(p.ball)
   if (reset && !flight) {
-    ;({ aim, club } = setupShot(h, p.ball, rise))
+    shotSetup = setupShot(h, p.ball, rise)
+    aim = shotSetup.aim
+    club = shotSetup.club
+    aimAdjusted = false
     if (crossingPractice() && distance(p.ball, h.tee) < 0.01)
       aim = bearing(h.tee, h.pin) + 6 * Math.PI / 180
     suggestPower()
@@ -944,7 +962,7 @@ $('help').onclick = () =>
     'How to play',
     para(
       lab ? 'Pick a start and switch HUD options on or off. Low view looks straight down the green from behind the ball. Grade is positive uphill. Arrows point downhill. The white line goes to the cup and gold shows your aim. Use left and right to aim, then tap three times to start, choose pace and strike. The ball returns to the same spot after each putt. Reset clears your aim and tally.' :
-      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick marks suggested power. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
+      'Press F for full screen and H to hide or restore the controls. V toggles the flyover. ↑ ↓ change clubs and ← → aim. Select Stop to check the next shot or Spin to draw it back on short grass. Tap again to clear. The elevation readout compares the ball and pin. The gold line shows full club range from this lie in still air. Allow for wind, elevation and rollout. Arrows on the putting map point downhill. Toggle Cup up in HUD options to keep the hole above the ball as you aim. Aim high on the slope and watch your pace. Use Space or tap the swing button three times to start the backswing, set power, and strike at the green line. Early strikes pull left and late strikes push right. The gold tick suggests power. For a layup, change clubs to target the pin. On putts, halfway back is the suggested pace unless the putter is at its limit. Read the break yourself.',
     ),
     [
       [
@@ -1169,12 +1187,13 @@ function startSolo(game, previous) {
     round.winds = sharedWinds || [round.wind]
     round.wind = round.winds[0]
     if (crossingPractice()) round.wind = round.winds[0] = { heading: 0, mph: 18 }
-    if (sandSave && course.practice && hole().layout === 'meadow') {
+    if (openingDrive && course.practice) {
       // Use a real opening stroke, including its wind and score. This
       // one-hole practice link never changes a ranked start or a save.
-      round.wind = round.winds[0] = { heading: Math.PI / 2, mph: 8 }
-      const aim = bearing(hole().tee, hole().pin) - 7 * Math.PI / 180
-      const shot = takeShot(course, round, { aim, club: 2, power: 0.85 })
+      const { mph, heading, degrees, club, power } = openingDrive
+      round.wind = round.winds[0] = { heading: heading * Math.PI / 180, mph }
+      const aim = bearing(hole().tee, hole().pin) + degrees * Math.PI / 180
+      const shot = takeShot(course, round, { aim, club, power })
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
         openingShot = flight = { shot, start: 0 }
     }

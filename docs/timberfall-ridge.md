@@ -38,6 +38,12 @@ This keeps the server on this Mac and its database separate. The route IDs are `
 
 Review `timberfall-ridge` against `main`. The first release goal is a full round that survives interruptions, with readable slopes and responsive controls on phones. Keep rankings and solo saves separate on staging, the laptop and production. GitHub Actions runs tests on pull requests and main. Promotion to the public Site is a separate decision after staging review.
 
+### Layups and club changes
+
+On Devil’s Fork and Homeward Bound the recommended iron can aim at a safe stretch of fairway. The meter labels that suggestion **layup**. Switching clubs measures power to the pin, capped at 100%. Switching back restores the layup. Automatic aim follows the target until you adjust it yourself. The map shows the selected club’s full range in still air. Wind and roll still affect the shot.
+
+The [Devil’s Fork approach](http://127.0.0.1:4188/?practice=fork&drill=approach) plays a drive down the left bank in a 15 mph northwest wind. With 235 yards left, the 8 iron suggests an 84% layup. Switch to driver for 95% toward the flag. Try aiming before changing clubs to check that the angle holds. This drill runs in solo Practice only.
+
 ### The Trestle
 
 The track spans 456 yards across the valley, 230 yards from the tee. A 120-yard opening leaves the river and fairway clear of piers. The train travels in both directions. The contact frame supplies the phase for the scored trajectory and replay. During flight the train follows the ball's simulated time, including the launch easing. A delayed reply cannot change which coach was there. The flyover has its own camera and train timing.

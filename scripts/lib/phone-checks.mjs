@@ -87,6 +87,73 @@ async function needleRecovery(page, url, capture) {
   await capture('needle-recovery')
 }
 
+async function layupClubs(page, url, capture) {
+  const pick = async (index) => {
+    await page.tap('#club')
+    await page.locator('#clubList button').nth(index).tap()
+  }
+  const check = async (club, angle, label) => {
+    assert.equal(await page.textContent('#clubName'), club)
+    assert.equal(await page.textContent('#angle'), angle)
+    assert.equal(await page.textContent('#powerVal'), label)
+    // The tick starts at the 20% address mark. Check its actual position
+    // independently of the rounded percentage printed above the meter.
+    const tick = await page.locator('#powerTarget').evaluate((el) => parseFloat(el.style.left))
+    assert.ok(Math.abs(tick - (20 + 0.8 * parseInt(label, 10))) <= 0.401, club + ' gold tick')
+  }
+  await page.goto(url + '/?practice=fork&drill=approach')
+  await page.tap('#solo')
+  await page.waitForFunction(() => document.querySelector('#shotStats').textContent === 'Stroke 2 · 235 yd · Fairway')
+  await check('8 Iron', '-7°', '84% layup')
+  await pick(0)
+  await check('Driver', '0°', '95% suggested')
+  assert.match(await page.getAttribute('#radar', 'aria-label'), /Full Driver line, 250 yards/)
+  await page.keyboard.press('ArrowDown')
+  await check('3 Wood', '0°', '100% suggested')
+  await pick(3)
+  await check('8 Iron', '-7°', '84% layup')
+
+  // Reopen real shots on each of the two routes that offer a layup.
+  // On No. 6 a splash returns the player to the same fairway on stroke 4.
+  for (const layout of ['fork', 'homeward']) {
+    const fork = layout === 'fork'
+    const course = timberfallFull
+    const rad = Math.PI / 180
+    const wind = fork ? { mph: 15, heading: 321 * rad } : { mph: 8, heading: 90 * rad }
+    const round = newRound(course, 1, wind)
+    round.hole = course.holes.findIndex((hole) => hole.layout === layout)
+    round.winds = Array(round.hole + 1).fill(wind)
+    const { tee, pin } = course.holes[round.hole]
+    const player = round.players[0]
+    player.scores = Array(round.hole).fill(4)
+    player.ball = { ...tee }
+    takeShot(course, round, {
+      aim: bearing(tee, pin) + (fork ? -8 : 6) * rad, club: 0, power: fork ? 0.995 : 0.94, timing: 0,
+    })
+    if (fork) {
+      takeShot(course, round, { aim: bearing(player.ball, pin) + 4 * rad, club: 3, power: 0.81, timing: 0 })
+      assert.match(round.last, /^Penalty/)
+    }
+    await page.evaluate((save) => localStorage.setItem('astralinks.solo.v1', save), JSON.stringify({ course, round }))
+    await page.goto(url)
+    await page.tap('#resume')
+    await checkAddress(page)
+    if (fork) {
+      assert.equal(await page.textContent('#shotStats'), 'Stroke 4 · 235 yd · Fairway')
+      assert.equal(await page.textContent('#wind'), '15 mph toward NW')
+      for (let i = 0; i < 6; i++) await page.tap('#right')
+      await check('8 Iron', '-1°', '84% layup')
+      await pick(0)
+      await check('Driver', '-1°', '95% suggested')
+      await capture('fork-driver')
+    } else {
+      await check('5 Iron', '18°', '91% layup')
+      await pick(0)
+      await check('Driver', '0°', '91% suggested')
+    }
+  }
+}
+
 async function trainCrossing(page, url, capture) {
   // Same 96% drive twice. Change only the wait on the tee. Phase zero
   // would miss both, even with a visible coach in the ball's path.
@@ -223,6 +290,8 @@ export async function checkPhone(page, url, sizes, directory) {
     }
     console.log('Checking saved recovery, Tideline, putting and Bell Meadow')
     await needleRecovery(page, url, capture)
+    console.log('Checking layup and driver targets on Devil’s Fork and Homeward Bound')
+    await layupClubs(page, url, capture)
     await page.goto(url + '/?practice=stormbreak')
     await page.tap('#solo')
     await checkAddress(page)
