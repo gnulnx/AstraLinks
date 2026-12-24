@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import { timberfallFull, bearing } from '../../src/golf/course.js'
 import { newRound, takeShot } from '../../src/golf/round.js'
+import { trainClock, trainPeriod } from '../../src/golf/rail.js'
 
 // Check the usable hit area, including overlays, after fonts and layout settle.
 async function checkControls(page, selectors) {
@@ -86,9 +87,46 @@ async function needleRecovery(page, url, capture) {
   await capture('needle-recovery')
 }
 
+async function trainCrossing(page, url, capture) {
+  // Same 96% drive twice. Change only the wait on the tee. Phase zero
+  // would miss both, even with a visible coach in the ball's path.
+  for (const [phase, result] of [
+    [2500, 'Train ricochet · Clean strike · 205 yd · Fairway'],
+    [8200, 'Clean strike · 282 yd · Rough'],
+  ]) {
+    await page.goto(url + '/?practice=trestle&drill=train')
+    await page.waitForSelector('#solo')
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 2000))
+    await page.evaluate(() => document.querySelector('#solo').click())
+    await page.clock.fastForward(16)
+    await page.waitForLoadState('networkidle')
+    await page.clock.runFor(96)
+    assert.equal(await page.textContent('#angle'), '6°')
+    assert.equal(await page.textContent('#powerVal'), '90% suggested')
+    assert.equal(await page.textContent('#wind'), '18 mph toward N')
+    await page.evaluate(() => {
+      for (let i = 0; i < 4; i++) document.querySelector('#right').click()
+    })
+    const { x, y, width, height } = await page.locator('#swing').boundingBox()
+    const tap = () => page.touchscreen.tap(x + width / 2, y + height / 2)
+    const first = trainClock().frame(0, null, 0, false)
+    const power = 1311, strike = 530, release = 80
+    await page.clock.fastForward((phase + trainPeriod - first - 96 - power - strike - release) % trainPeriod)
+    await tap()
+    await page.clock.fastForward(power)
+    await tap()
+    await page.clock.fastForward(strike)
+    await tap()
+    await page.clock.fastForward(release)
+    await page.clock.fastForward(14000)
+    await page.clock.runFor(48)
+    await page.clock.resume()
+    assert.equal(await page.textContent('#lastShot'), result)
+    await capture('trestle-' + phase)
+  }
+}
+
 async function sandSave(page, url, capture) {
-  // Control the meter clock so a slow software GPU cannot choose the strike time.
-  await page.clock.install()
   await page.goto(url + '/?practice=meadow&drill=sand')
   await page.tap('#solo')
   await page.waitForFunction(() => document.querySelector('#shotStats').textContent === 'Stroke 2 · 23 yd · Bunker')
@@ -177,6 +215,10 @@ export async function checkPhone(page, url, sizes, directory) {
       await checkAddress(page)
       assert.equal(await page.textContent('#holeLabel'), hole.name)
       assert.match(await page.textContent('#shotStats'), /^Stroke 1 .*Tee$/)
+      if (hole.layout === 'trestle') {
+        assert.equal(await page.textContent('#angle'), '17°')
+        assert.equal(await page.textContent('#powerVal'), '67% suggested')
+      }
       await capture('tee-' + hole.layout)
     }
     console.log('Checking saved recovery, Tideline, putting and Bell Meadow')
@@ -192,6 +234,9 @@ export async function checkPhone(page, url, sizes, directory) {
     await page.tap('#right')
     assert.equal(await page.textContent('#angle'), '0.5°')
     await capture('putting')
+    // Control meter timing so software rendering cannot choose a strike time.
+    await page.clock.install()
+    await trainCrossing(page, url, capture)
     await sandSave(page, url, capture)
     assert.deepEqual(errors, [])
     console.log('Phone checks passed. Screenshots in ' + directory)

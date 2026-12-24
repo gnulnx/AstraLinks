@@ -218,17 +218,17 @@ function sound({ club, power }) {
     }
   } catch {}
 }
-function ringBell() {
+function ring(frequencies, duration) {
   if (!audioContext) return
   const t = audioContext.currentTime
-  for (const frequency of [523, 1047, 1569, 2195]) {
+  for (const frequency of frequencies) {
     const tone = audioContext.createOscillator(), gain = audioContext.createGain()
     tone.frequency.value = frequency
     gain.gain.setValueAtTime(0.048, t)
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.6)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration)
     tone.connect(gain).connect(audioContext.destination)
     tone.start(t)
-    tone.stop(t + 2.6)
+    tone.stop(t + duration)
   }
 }
 function showRegion(h) {
@@ -249,6 +249,8 @@ function switchScreen(s) {
 }
 let challengeTarget = null
 let sandSave = false
+let trainDrill = false
+const crossingPractice = () => trainDrill && !ranked && !socket && course.practice && hole().layout === 'trestle'
 const menu = clubhouse(
   builderEnabled ? library : () => [],
   (selection) => {
@@ -256,6 +258,7 @@ const menu = clubhouse(
     showRegion(course.holes[0])
     challengeTarget = null
     sandSave = false
+    trainDrill = false
     sharedWinds = null
   },
   (id) => openBoard(id, true),
@@ -266,6 +269,11 @@ if (course.practice && course.holes[0].layout === 'meadow' && params.get('drill'
   sandSave = true
   $('soloLabel').textContent = 'Play sand save'
   $('details').textContent = 'Watch the tee shot, then play out of the bunker.'
+}
+if (course.practice && course.holes[0].layout === 'trestle' && params.get('drill') === 'train' && !sharedWinds) {
+  trainDrill = true
+  $('soloLabel').textContent = 'Play the crossing'
+  $('details').textContent = '18 mph tailwind. Try 90% under the train or full power over it.'
 }
 if (sharedWinds) {
   const target = Number(params.get('beat'))
@@ -488,7 +496,8 @@ function resetSwing(hint) {
 function suggestPower() {
   const { ball } = player(),
     h = hole()
-  const target = survey(h)?.aimPoint?.(ball.x, -ball.z) ?? h.pin
+  const plan = survey(h)
+  const target = plan?.aimPoint?.(ball.x, -ball.z) ?? h.pin
   const rise = scene.elevationAt(target) - scene.elevationAt(ball)
   // The usual linear elevation allowance underestimates carry off the overlook.
   // Invert the flight parabola for a first bounce on the front apron.
@@ -500,6 +509,8 @@ function suggestPower() {
   const puttYards = playingDistance(distance(ball, h.pin), scene.elevationAt(h.pin) - scene.elevationAt(ball), clubs[5])
   puttScale = puttMeter(puttYards, range(h, ball, clubs[5]))
   suggestedPower = club === 5 ? puttScale.suggested : Math.max(0.03, Math.min(1, yards / full))
+  if (club === 0 && plan?.teePower && distance(ball, h.tee) < 0.01)
+    suggestedPower = crossingPractice() ? 0.9 : plan.teePower
   $('powerTarget').style.left = (CENTER + (1 - CENTER) * suggestedPower) * 100 + '%'
 }
 function readout() {
@@ -557,6 +568,8 @@ function refresh(reset = true) {
   const rise = scene.elevationAt(h.pin) - scene.elevationAt(p.ball)
   if (reset && !flight) {
     ;({ aim, club } = setupShot(h, p.ball, rise))
+    if (crossingPractice() && distance(p.ball, h.tee) < 0.01)
+      aim = bearing(h.tee, h.pin) + 6 * Math.PI / 180
     suggestPower()
     resetSwing()
   }
@@ -787,6 +800,15 @@ function animate(now) {
   if (flight) {
     fraction = playbackFraction(shot, elapsed)
     ball = sampleShot(shot, fraction)
+    const hit = shot.air?.rail?.hits[0]
+    if (hit && !flight.heardImpact && fraction * shot.duration >= hit.at) {
+      flight.heardImpact = true
+      // Don't play a stale impact after reconnecting or returning to the tab.
+      if (fraction * shot.duration - hit.at < 160) {
+        if (hit.car !== undefined || hit.part === 'rail') ring([445, 1183, 1887, 2650], .46)
+        else ring([152, 227, 343], .18)
+      }
+    }
     chart.follow(hole(), shot, ball, hud.settings.cupUp)
     direction = flight.shot.aim
     mode = 'flight'
@@ -814,7 +836,7 @@ function animate(now) {
         }
       }
       if (sunset) {
-        if (flight.sunset == null && hole().layout === 'homeward') ringBell()
+        if (flight.sunset == null && hole().layout === 'homeward') ring([523, 1047, 1569, 2195], 2.6)
         flight.sunset ??= now
         flyover = (now - flight.sunset) / 5600
         mode = 'sunset'
@@ -965,6 +987,7 @@ function swing() {
   swingState = { ...swingState, input, commitment, release, contact: now + release }
 }
 function strike(input, now, commitment = null) {
+  if (round && hole()?.layout === 'trestle') input = { ...input, trainMs: scene.trainContact(now) }
   spin = 'none'
   resetSwing()
   const mode = commitment?.mode ?? (socket ? 'online' : ranked?.id === 'daily' ? 'daily' : 'local')
@@ -1143,6 +1166,7 @@ function startSolo(game, previous) {
     round.target = challengeTarget
     round.winds = sharedWinds || [round.wind]
     round.wind = round.winds[0]
+    if (crossingPractice()) round.wind = round.winds[0] = { heading: 0, mph: 18 }
     if (sandSave && course.practice && hole().layout === 'meadow') {
       // Use a real opening stroke, including its wind and score. This
       // one-hole practice link never changes a ranked start or a save.

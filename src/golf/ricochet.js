@@ -1,4 +1,4 @@
-import { track, trainAt, coach } from './rail.js'
+import { track, trainAt, coach, bridgeParts } from './rail.js'
 import { strikesTree } from './roll.js'
 
 // Sweep the centre of the ball through an expanded box in the obstacle's
@@ -59,17 +59,13 @@ for (let i = 0; i < track.count; i++) {
         half: { x: 0.45, y: 0.47, z: 0.15 },
       })
 }
-const deck = {
-  center: { x: (track.west + track.east) / 2, y: 26.02, z: track.z },
-  half: { x: (track.east - track.west) / 2, y: 0.34, z: 2.8 },
-}
+const bridge = bridgeParts()
 
 // Shot heights in sampleShot are relative to the bottom of the rendered ball.
 export function railHit(a, b, start, end) {
   if (
-    Math.max(a.z, b.z) < track.z - 3 ||
-    Math.min(a.z, b.z) > track.z + 3 ||
-    Math.max(a.y, b.y) < 25 ||
+    Math.max(a.z, b.z) < track.z - 3.4 ||
+    Math.min(a.z, b.z) > track.z + 3.4 ||
     Math.min(a.y, b.y) > 32 ||
     Math.max(a.x, b.x) < track.west - 1 ||
     Math.min(a.x, b.x) > track.east + 1
@@ -77,8 +73,13 @@ export function railHit(a, b, start, end) {
     return
   const p = { ...a, y: a.y + 0.089 },
     q = { ...b, y: b.y + 0.089 }
-  const fixed = sweepBox(p, q, deck.center, deck.half)
-  let best = fixed && { ...fixed, part: 'deck', vx: 0 }
+  let best
+  for (const { part, center, half } of bridge) {
+    if (Math.min(p.x, q.x) > center.x + half.x + radius || Math.max(p.x, q.x) < center.x - half.x - radius)
+      continue
+    const hit = sweepBox(p, q, center, half)
+    if (hit && (!best || hit.u < best.u)) best = { ...hit, part, vx: 0 }
+  }
   p.x -= trainAt(start).x
   q.x -= trainAt(end).x
   for (const { car, part, center, half } of parts) {
@@ -129,8 +130,8 @@ function deflect(a, b, start, end, hit) {
 export function traceRail(hole, terrain, from, original, trainMs, carryMs, sample) {
   const bend = Math.abs(original.bend?.z ?? 0) * 0.15
   if (
-    Math.max(from.z, original.end.z) + bend < track.z - 3 ||
-    Math.min(from.z, original.end.z) - bend > track.z + 3
+    Math.max(from.z, original.end.z) + bend < track.z - 3.4 ||
+    Math.min(from.z, original.end.z) - bend > track.z + 3.4
   )
     return
   let t = 0,

@@ -7,6 +7,7 @@ import { headlandPass,courseCamera,clearGroundView,frameTee,highlightCamera } fr
 import { ballCenter, chipFocus, greensideCamera, sandView } from './greenside.js'
 import { shotEffects } from './shot-effects.js'
 import { surfaceImpacts } from './surface-impacts.js'
+import { trainClock } from './rail.js'
 import { surfaceDetail } from './surface-detail.js'
 import { buildLinksGround, linksBounds } from './ground-mesh.js'
 import { isNarrows } from './narrows.js'
@@ -162,7 +163,7 @@ export function createScene(canvas, readHud) {
     dot.rotation.x=-Math.PI/2
   }
   let sheltered,pass,bay, tee, renderShot, cove, pinGroup, world=null, height=()=>0, flag, ocean, flyoverPath, previousTime, previousMode, addressView=0, snap=true
-  let chipCamera, chipView, impacts, detail, currentHole
+  let chipCamera, chipView, impacts, detail, currentHole, train
   let teeHud
   let featureHole = false
   let shadowDirty = true
@@ -241,6 +242,7 @@ export function createScene(canvas, readHud) {
   }
   function setHole(hole, puttingLab = false) {
     currentHole = hole
+    train = hole.layout === 'trestle' ? trainClock() : null
     clearWorld(); world=new T.Group();scene.add(world);snap=true
     previousMode=undefined;addressView=0
     lastShadowKey=''
@@ -678,7 +680,8 @@ export function createScene(canvas, readHud) {
       const far=T.MathUtils.smoothstep(camera.position.distanceTo(pinGroup.position),25,150)
       pinGroup.scale.setScalar(1.04+far*1.33)
       flag.scale.set(1.15+far*.18,1,1.4)
-      cove.update(time,wind,camera,ballMesh.position,dissolve,mode==='flyover'?flyover:null)
+      cove.update(time,wind,camera,ballMesh.position,dissolve,mode==='flyover'?flyover:null,
+        train?.frame(time*1000, shot, fraction, awaitingShot))
     }
     if (flight) {
       const unitsPerPixel = 2 * camera.position.distanceTo(ballMesh.position) * Math.tan(camera.fov*Math.PI/360) / heightPx
@@ -769,7 +772,7 @@ export function createScene(canvas, readHud) {
       shadowsEnabled: renderer.shadowMap.enabled,
     }
   }
-  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,elevationAt:(p)=>height(p.x,p.z),dispose(){
+  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,trainContact:(now)=>train?.contact(now),elevationAt:(p)=>height(p.x,p.z),dispose(){
     canvas.removeEventListener('webglcontextrestored', onContextRestored)
     sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()

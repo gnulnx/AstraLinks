@@ -1,5 +1,5 @@
 import { sceneTexture } from './scene-texture.js'
-import { track, coach, trainAt, flyoverTrainMs } from './rail.js'
+import { track, coach, trainAt, flyoverTrainMs, bridgeParts } from './rail.js'
 import { cascade } from './cascade.js'
 import { Reflector } from 'three/addons/objects/Reflector.js'
 import * as T from 'three'
@@ -514,30 +514,31 @@ function trestle(world, land) {
   const wood = '#885433',
     n = -track.z,
     height = track.rail
-  for (let x = track.west + 6; x < track.east; x += 12) {
+  for (const { color, center, half } of bridgeParts())
+    land.box(color, center.x, center.y, -center.z, half.x * 2, half.y * 2, half.z * 2)
+  const [left, right] = track.opening
+  for (let x = track.west + track.bay / 2; x < track.east; x += track.bay) {
     for (const side of [-1, 1]) {
       const z = n + 2 * side
-      land.box(wood, x, 10, z, 0.89, 32, 0.88)
-      land.box('#693720', x, 24.88, z, 12.1, 1.78, 0.84)
-      land.box('#ac6e43', x, 17, z, 12, 0.47, 0.38)
-      for (const s of [-1, 1]) {
-        land.beam('#7e492b', [x, 24, z], [x + s * 6, 9, z], 0.55)
-        land.beam(wood, [x, 17, z], [x + s * 6, 0, z + side * 1.2], 0.52)
+      if (x <= left || x >= right) {
+        const edge = x === left ? -1 : x === right ? 1 : 0
+        land.box('#ac6e43', x + edge * 3, 17, z, edge ? 6 : 12, 0.47, 0.38)
+        for (const s of [-1, 1]) {
+          land.beam('#7e492b', [x, 24, z], [x + s * 6, 9, z], 0.55)
+          land.beam(wood, [x, 17, z], [x + s * 6, 0, z + side * 1.2], 0.52)
+        }
       }
+      land.box('#b47740', x, 24.13, z + side * .44, 12, .26, .17)
     }
-    land.box('#4c3627', x, 25.98, n, 12.04, 0.54, 5.6)
-    for (let i = 0; i < 11; i++) land.box('#906449', x - 5.5 + i * 1.09, 26.28, n, 0.5, 0.16, 5.2)
+    for (let i = 0; i < 11; i++) land.box('#906449', x - 5.5 + i * 1.09, 26.34, n, 0.5, 0.08, 5.2)
   }
   for (const side of [-1, 1]) {
-    land.box(
-      '#686a69',
-      (track.west + track.east) / 2,
-      height - 0.1,
-      n + 1.39 * side,
-      track.east - track.west,
-      0.2,
-      0.19,
-    )
+    // Clad the river span with panels above the clear opening.
+    const z = n + 2.44 * side
+    for (let x = left; x < right; x += 4) {
+      land.beam('#b97641', [x, 24.18, z], [x + 2, 25.64, z], .17)
+      land.beam('#b97641', [x + 2, 25.64, z], [x + 4, 24.18, z], .17)
+    }
     const x = side < 0 ? track.west + 0.25 : track.east - 0.25
     land.box(iron, x, 26.87, n, 0.48, 1.1, 4.8)
     land.box('#ffd084', x, 27.25, n, 0.52, 0.14, 4.82)

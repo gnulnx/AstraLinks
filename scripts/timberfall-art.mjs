@@ -10,7 +10,7 @@ const frames = {
   firstcar: 0.385,
   moraine: 0.24,
   meadow: 0.35,
-  trestle: 0.51,
+  trestle: 0.31,
   logjam: 0.58,
   fork: 0.395,
   spillway: 0.36,
@@ -34,7 +34,11 @@ const server = await createServer({ server: { host: '127.0.0.1', port: 0, hmr: f
 let browser
 try {
   await server.listen()
-  browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH })
+  browser = await chromium.launch({
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    args: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? [] :
+      ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
+  })
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -77,12 +81,15 @@ try {
           ctx.imageSmoothingQuality = 'high'
           ctx.drawImage(canvas, 0, 0, out.width, out.height)
           s.dispose()
+          const row = ctx.getImageData(0, out.height / 2, out.width, 1).data
+          if (!row.some((channel, i) => channel !== row[i % 4])) throw Error('Blank course capture')
           return out.toDataURL('image/webp', 0.89)
         }
       },
       { id, flyover: frames[id] },
     )
     await page.waitForLoadState('networkidle')
+    await page.waitForFunction(() => !document.querySelector('canvas').getContext('webgl2').isContextLost())
     const data = await page.evaluate(() => window.capture())
     if (errors.length || !data.startsWith('data:image/webp;base64,'))
       throw Error(errors.join('\n') || 'No WebP')
