@@ -1,0 +1,310 @@
+#openProfile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 15px 3px 4px;
+  margin-left: 16px;
+  background: #073738e8;
+  color: #fff7d8;
+  border: 1px solid #fff8d591;
+  border-radius: 24px;
+  font: 700 19px/1 'Barlow Condensed', sans-serif;
+  box-shadow: 0 3px 0 #00272b;
+}
+#openProfile img {
+  background: linear-gradient(145deg, #f7d690, #4b8182);
+  border-radius: 50%;
+}
+#openProfile span {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#openProfile:is(:hover,:focus-visible) { border-color: #ffd464; color: #ffd464; }
+body:has(#lobby:not([hidden])) header {
+  & .cab { display: none; }
+  & .arc { margin-right: auto; }
+}
+body:not(:has(#lobby:not([hidden]))) #openProfile { display: none; }
+@media (max-width: 900px) {
+  #daily strong { display: none; }
+}
+@media (max-width: 580px) {
+  #openProfile { margin-left: 10px; padding: 3px; }
+  #openProfile span { display: none; }
+}
+
+#playerProfile {
+  --display: 'Barlow Condensed', sans-serif;
+  --cream: #fff7de;
+  --accent: #ffda70;
+  --pad: clamp(22px, 3vw, 44px);
+  background: #062e34;
+  border: 1px solid #a9c3b778;
+  border-radius: 10px;
+  color: var(--cream);
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 30px 120px #001315a6;
+  padding: 0;
+  width: min(1040px, 95vw);
+  height: min(685px, 93dvh);
+  max-width: none;
+  max-height: none;
+  grid-template-columns: 49% 51%;
+  font: 17px/1.3 Barlow, sans-serif;
+  text-align: left;
+}
+#playerProfile[open] { display: grid; }
+#playerProfile::backdrop { background: #00151ad6; backdrop-filter: blur(8px); }
+#playerProfile button { margin: 0; }
+#athleteView {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #60989e;
+}
+#athleteView::before, #athleteView::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  pointer-events: none;
+}
+#athleteView::before {
+  z-index: -1;
+  background: linear-gradient(155deg,#ffdb7847,transparent 46%), url(/art/tideline-links.webp) center / cover;
+  filter: blur(4px) saturate(.88);
+}
+#athleteView::after {
+  background: linear-gradient(0deg,#011e27f5 0,#03202aaa 11%,transparent 37%);
+}
+#athleteView canvas, #athletePoster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+}
+#athleteView canvas { cursor: grab; touch-action: none; }
+#athleteView canvas:active { cursor: grabbing; }
+#athleteView:not([data-model]) :is(canvas,.athlete-caption span),
+#athleteView[data-model] #athletePoster { visibility: hidden; }
+.athlete-caption {
+  position: absolute;
+  inset: auto var(--pad) 32px;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  text-shadow: 0 2px 10px #001f29ae;
+}
+.athlete-caption strong {
+  font: italic 800 clamp(52px,6vw,86px)/.95 var(--display);
+  text-transform: uppercase;
+  letter-spacing: -.025em;
+}
+.athlete-caption span {
+  font-size: 15px;
+  font-weight: 600;
+  color: #fffada;
+}
+.locker {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  gap: clamp(14px, 2.4dvh, 24px);
+  padding: 26px var(--pad);
+  background: radial-gradient(100% 80% at 95% 5%,#155456 0,transparent 75%),#062e34;
+}
+.profile-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.profile-heading div { min-width: 0; }
+.profile-heading small, #playerRecords h3 {
+  display: block;
+  color: var(--accent);
+  margin: 0;
+  font: 700 15px/1.1 var(--display);
+  text-transform: uppercase;
+  letter-spacing: .15em;
+}
+#profileName {
+  margin: 4px 0 0;
+  font: italic 800 clamp(32px, 4vw, 52px)/1.03 var(--display);
+  overflow-wrap: anywhere;
+}
+#playerProfile #closeProfile {
+  padding: 0;
+  background: #00232b7a;
+  border: 1px solid #fff5da61;
+  color: var(--cream);
+  border-radius: 50%;
+  flex: 0 0 42px;
+  height: 42px;
+  font: 400 30px/1 Barlow,sans-serif;
+}
+#golferChoices {
+  display: grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: clamp(6px, .9vw, 12px);
+}
+#golferChoices button {
+  position: relative;
+  background: #123d43;
+  color: #f5f1d8;
+  border: 2px solid #65918a87;
+  border-radius: 6px;
+  overflow: hidden;
+  font: 700 19px/1.2 var(--display);
+  padding: 0 0 6px;
+  transition: border-color .15s, background .15s;
+}
+#golferChoices img {
+  display: block;
+  margin: 0 auto 5px;
+  width: 100%;
+  aspect-ratio: 1.1;
+  object-fit: cover;
+  object-position: center 30%;
+  background: linear-gradient(145deg,#91b5aa,#3d7176 60%,#163d44);
+}
+#golferChoices button:hover { border-color: var(--cream); }
+#golferChoices [aria-pressed=true] {
+  color: #162f30;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+#golferChoices [aria-pressed=true] img {
+  background: linear-gradient(135deg,#fdd377, #a57031);
+}
+#useGolfer, #confirmProfile {
+  background: var(--accent);
+  color: #163639;
+  text-transform: uppercase;
+  font: italic 800 24px/1 var(--display);
+  padding: 14px 22px;
+  border: 0;
+  box-shadow: 0 3px 0 #b77632;
+}
+#useGolfer:hover,#confirmProfile:hover { background: #ffe896; }
+#profileNote { font-size: 15px; margin: 0; color: #ffdf9c; }
+#profileNote:empty { display: none; }
+#profileTools { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+#profileTools button, #cancelProfile {
+  border: 0;
+  background: none;
+  color: #e5f3e5;
+  font-size: 16px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  padding: 9px 0;
+}
+#profileTools button:hover, #cancelProfile:hover { color: var(--accent); }
+#profileEntry { font-size: 16px; }
+#profileEntry label { font-weight: 600; font-size: 19px; }
+#profileEntry p { color: #deeadf; margin: 5px 0 11px; }
+#profileEntry input {
+  display: block;
+  color: #162d30;
+  font: 16px/1.25 var(--mono);
+  margin-bottom: 12px;
+}
+#profileEntry input[readonly] { font-size: clamp(12px, 1.2vw, 16px); padding: 11px 4px; }
+#profileEntry #cancelProfile { margin-left: 18px; }
+#profileEntry #confirmProfile { font-size: 19px; padding: 10px 20px; }
+#playerRecords h3 { margin: 4px 0 7px; }
+#playerRecords :is(th,td) {
+  text-align: center;
+  border-bottom: 1px solid #fff5d534;
+  padding: 0;
+  font-size: 16px;
+}
+#playerRecords thead th { color: #a8ccc2; padding: 5px 0; font: 700 15px var(--display); }
+#playerRecords th:first-child { text-align: left; }
+#playerRecords td button {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 9px 0;
+  color: var(--cream);
+  font: 600 16px Barlow,sans-serif;
+}
+#playerRecords td button:hover { background: #2b5555; }
+#playerRecords td small { color: #ffdc82; padding-left: 5px; font-size: 14px; }
+@media (max-width: 740px) and (orientation: portrait), (max-width: 540px) {
+  #playerProfile {
+    width: 100%; height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    margin: 0;
+    grid-template-columns: 100%;
+    grid-template-rows: minmax(185px,1fr) auto;
+    --pad: clamp(16px,5vw,32px);
+  }
+  #playerProfile #closeProfile {
+    position: absolute;
+    top: max(12px,env(safe-area-inset-top));
+    right: 14px;
+    z-index: 5;
+    width: 44px;
+    height: 44px;
+    background: #00232bd4;
+  }
+  .locker { gap: 13px; padding-block: 17px max(12px,env(safe-area-inset-bottom)); }
+  .athlete-caption { bottom: 14px; }
+  .athlete-caption strong { font-size: 47px; }
+  #profileName { font-size: 33px; }
+  #golferChoices img { height: min(18vw,9.5dvh); object-position: center 36%; }
+  #golferChoices button { padding-bottom: 3px; font-size: 17px; }
+  #useGolfer { padding-block: 11px; font-size: 22px; }
+  #profileTools button { font-size: 15px; }
+  #playerRecords td button { padding-block: 7px; }
+  #profileEntry input[readonly] { font-size: min(4.2vw,16px); }
+}
+@media (max-height: 705px) {
+  .locker { gap: 9px; padding-block: 12px; }
+  #profileName { font-size: 28px; }
+  .profile-heading small, #playerRecords h3 { font-size: 13px; }
+  #playerRecords h3 { margin: 3px 0; }
+  #golferChoices img { height: min(9dvh,80px); object-fit: contain; }
+  #playerRecords td button { padding: 6px 0; }
+  #profileTools button { padding-block: 6px; }
+  #playerRecords :is(th,td) { font-size: 14px; }
+}
+@media (max-height: 520px) and (min-width: 541px) {
+  #playerProfile { width: 100%; height: 100dvh; border: 0; border-radius: 0; --pad: 18px; grid-template-columns: 45% 55%; }
+  #athleteView { position: sticky; top: 0; height: 100dvh; }
+  .athlete-caption { bottom: 12px; }
+  .athlete-caption strong { font-size: 38px; }
+  #golferChoices img { height: 14dvh; }
+  #golferChoices button { padding-bottom: 3px; font-size: 16px; }
+  #useGolfer { padding: 9px 18px; font-size: 19px; }
+}
+@media (max-height: 610px) and (orientation: portrait) {
+  #playerProfile { grid-template-rows: minmax(134px,1fr) auto; }
+  .athlete-caption strong { font-size: 36px; }
+  .athlete-caption span { font-size: 13px; }
+  .locker { padding-block: 9px; }
+  #playerProfile:has(#profileEntry:not([hidden])) .locker { gap: 7px; }
+}
+@media (min-width: 541px) and (max-height: 520px) {
+  #playerProfile { grid-template-columns: 43% 57%; }
+  .locker { position: relative; gap: 7px; padding-block: 9px; }
+  #playerProfile #profileTools:has(#backupProfile:not([hidden])) {
+    position: absolute;
+    top: 12px;
+    right: 74px;
+  }
+  .locker:has(#playerRecords:not([hidden])) #profileName {
+    max-width: 25vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #golferChoices img { height: 13dvh; object-fit: contain; }
+  #profileTools button { font-size: 14px; }
+  #playerRecords h3 { margin: 2px 0; }
+  #playerRecords td button { padding-block: 5px; font-size: 15px; }
+}

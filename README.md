@@ -68,11 +68,15 @@ If startup fails on `node:sqlite`, check `node --version`, install Node 24 and r
 
 ### Profiles and saves
 
+Open **Profile** from the clubhouse, or tap the golfer portrait on a phone. Choose Grant, Maya, Kai or Liv. Drag the preview to turn, or focus it and use the arrow keys. Select **Use** to confirm. The choice changes your appearance only. Every golfer uses the same swing, clubs, physics and camera.
+
+Guests keep their choice in this browser. **Create ranked profile** claims a public nickname without starting a round. Ranked players keep their golfer when restoring their account on another device. Under **Personal bests**, tap a score to open its leaderboard. The number next to # is the current rank. An empty cell with a dash means no score has been posted yet.
+
 The hole leaderboard stores one best score per player and physical hole. A better score replaces the old one. Older round totals cannot be split into per-hole scores, so the new boards start empty. Public replays store the timed ball path, wind and shot metadata, up to 32 KiB of shot data per hole. The game draws every frame locally. For the current 45 holes this caps public shot data at 1,440 KiB before database overhead. The existing hosted Daily Hole records are keyed by date and player and have no automatic expiry. Monitor those separately as participation grows.
 
 Each server has its own rankings and player profiles. Local scores stay on your own server. Use the same browser and address when returning to a save. Switching between `localhost` and `127.0.0.1` gives you separate browser storage.
 
-Choose **Get recovery code** on the rankings board after choosing a nickname. Store the code privately before clearing browser data. On another device, open **Leaderboard**, select **Have a recovery code?** and enter the code. This signs out the old browser and consumes the code. Generate a fresh code after restoring. Names and scores are public. A browser stores the player token, solo save and custom courses locally.
+Choose **Get recovery code** in Profile or on the leaderboard after choosing a nickname. Store the code privately before clearing browser data. On another device, open **Profile**, select **Restore player** and enter the code. This signs out the old browser and consumes the code. Generate a fresh code after restoring. Names and scores are public. A browser stores the player token, solo save and custom courses locally.
 
 Keep `ASTRALINKS_DATA` (default `data/`) private, writable and persistent. Back up this directory with the server stopped. The Node host uses `clubhouse.sqlite` for profiles, best scores and active tickets. On first startup it imports existing `players.json` names, token hashes and scores once, leaving the file intact. Private match snapshots live in `matches/`. Use a separate temporary data directory when testing.
 
@@ -91,6 +95,8 @@ The hosted and static builds exclude the local controls even if their flags are 
 - **Static** — serve `dist-static/` from the web root. Set `ASTRALINKS_PUBLIC_ORIGIN` to the destination HTTPS origin when building for absolute social preview links.
 
 ## Development
+
+The [golfer art pipeline](art/golfers/README.md) uses Blender offline. The playable models and their portraits are checked in, so normal builds only need the usual JavaScript dependencies.
 
 `npm run dev` starts Vite. Run the Node host alongside it for online features. `npm test` runs simulation, camera, rankings and multiplayer tests. Run `npx playwright install chromium` then `npm run test:browser` for browser flows. Run `npm run test:static` for the standalone game. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to use an installed Chrome. After a production build, `node scripts/social-card.mjs` regenerates the preview image from the clubhouse. Rebuild afterwards.
 

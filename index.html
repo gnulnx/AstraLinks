@@ -24,6 +24,9 @@
         <svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" d="M6 2h3v27H6zm4 0 19 6-19 7zM2 27h13v3H2z"/></svg>
         <span>Daily Hole</span><strong id="dailyName"></strong>
       </button>
+      <button id="openProfile" aria-label="Player profile" aria-haspopup="dialog">
+        <img alt="" width="36" height="36"><span>Profile</span>
+      </button>
     </header>
     <main>
       <section id="lobby" aria-label="Golf clubhouse">
@@ -108,6 +111,47 @@
           <button id="routing"><svg viewBox="0 0 24 20"><path d="M1 1h22v18H1zM1 7h22M1 13h22M9 7v12m7-12v12" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>Scorecard</button>
         </aside>
         <div class="key-strip"><span><kbd>↑</kbd><kbd>↓</kbd> Navigate</span><span><kbd>Enter</kbd> Select</span></div>
+        <dialog id="playerProfile" aria-labelledby="profileTitle">
+          <section id="athleteView" aria-label="Golfer preview">
+            <img id="athletePoster" alt="">
+            <div class="athlete-caption">
+              <strong id="athleteName"></strong>
+              <span>↔ Drag to turn</span>
+            </div>
+          </section>
+          <section class="locker">
+            <div class="profile-heading">
+              <div>
+                <small id="profileTitle">Player profile</small>
+                <h2 id="profileName">Guest</h2>
+              </div>
+              <button id="closeProfile" aria-label="Close profile">×</button>
+            </div>
+            <div id="golferChoices" role="group" aria-label="Choose your golfer"></div>
+            <button id="useGolfer"></button>
+            <p id="profileNote" role="status"></p>
+            <section id="playerRecords" hidden>
+              <h3>Personal bests</h3>
+              <table aria-label="Best scores and ranks">
+                <thead><tr><th>Course</th><th>Front 9</th><th>Back 9</th><th>All 18</th></tr></thead>
+                <tbody id="bestRows"></tbody>
+              </table>
+            </section>
+            <div id="profileTools">
+              <button id="newNickname">Create ranked profile</button>
+              <button id="restoreProfile">Restore player</button>
+              <button id="backupProfile" hidden>Get recovery code</button>
+              <button id="retryProfile" hidden>Retry</button>
+            </div>
+            <form id="profileEntry" hidden>
+              <label for="profileInput" id="profilePrompt"></label>
+              <p id="profileHelp"></p>
+              <input id="profileInput" aria-describedby="profileHelp" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+              <button id="confirmProfile">Create</button>
+              <button type="button" id="cancelProfile">Cancel</button>
+            </form>
+          </section>
+        </dialog>
         <dialog id="board" aria-labelledby="boardTitle">
           <div class="board-top">
             <small id="boardDate">AstraLinks &nbsp; / &nbsp; All time</small>

@@ -1,3 +1,4 @@
+import { guestGolfer } from './guest-golfer.js'
 import { dailyHole } from './daily.js'
 import { routeFor } from './highlights.js'
 import { rankedCourses, holeNumber } from './course.js'
@@ -107,6 +108,8 @@ export function readPlayerToken(explicitStorage) {
 
 export function writePlayerToken(token, explicitStorage) {
   memoryToken = token || null
+  if (explicitStorage === undefined && typeof window !== 'undefined')
+    queueMicrotask(() => window.dispatchEvent(new Event('astralinks-player')))
   try {
     const storage = safeStorage(explicitStorage)
     if (!storage) {
@@ -289,6 +292,24 @@ export async function completeRecovery(
 
 function malformedError(message = 'Unexpected server response. Your local progress is kept — please try again.') {
   return new ApiError(message, { kind: 'server', code: 'malformed' })
+}
+
+export function requestProfile(golfer) {
+  return api('profile', golfer ? { golfer } : undefined)
+}
+
+export async function registerPlayer(name, golfer = guestGolfer()) {
+  const preToken = readPlayerToken()
+  const player = await api('players', { name, golfer })
+  if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
+  if (readPlayerToken() !== preToken) throw new Error('The signed-in player changed. Reopen your profile.')
+  return { player, persisted: writePlayerToken(player.token) }
+}
+
+export async function recoveryCode() {
+  const data = await api('backup', {})
+  if (!/^[0-9a-f]{32}$/.test(data.code)) throw malformedError('Recovery code unavailable.')
+  return data.code
 }
 
 async function api(path, body) {
@@ -902,8 +923,8 @@ export function rankings(menu, start, practice, confirmDiscard) {
     const version = revision
     busy(true)
     try {
-      const data = await api('backup', {})
-      if (version === revision) showCode(data.code)
+      const value = await recoveryCode()
+      if (version === revision) showCode(value)
     } catch (err) {
       if (version === revision) status.textContent = err.message
     } finally {
@@ -1002,7 +1023,6 @@ export function rankings(menu, start, practice, confirmDiscard) {
     status.textContent = resume ? 'Resuming ranked round…' : 'Preparing the first tee…'
     const capturedCourseId = id
     const capturedPlayer = playerName
-    const preToken = readPlayerToken()
     const preSlotTicket = capturedCourseId !== 'daily' ? rankedSlotTicket(capturedCourseId, { player: capturedPlayer }) : null
     const preSlotTickets = capturedCourseId !== 'daily' ? rankedSlotTickets(capturedCourseId) : Object.create(null)
     const preLocal =
@@ -1013,11 +1033,8 @@ export function rankings(menu, start, practice, confirmDiscard) {
     try {
       if (needsNickname) {
         const name = $('handle').value.trim()
-        const player = await api('players', { name })
-        if (!isValidAuthResponse(player)) throw malformedError('Registration response was invalid.')
-        // H11: Retain newly minted token if no newer auth replaced preToken; only touch UI if revision matches.
-        let persisted = true
-        if (readPlayerToken() === preToken) persisted = writePlayerToken(player.token)
+        // Retain a newly minted credential even if the dialog closed in flight.
+        const { player, persisted } = await registerPlayer(name)
         if (version !== revision || id !== capturedCourseId) return
         playerName = player.name
         needsNickname = false

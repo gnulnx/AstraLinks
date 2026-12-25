@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { WebSocket } from 'ws'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -10,7 +9,7 @@ import { join } from 'node:path'
 import { localFeatures } from '../features.js'
 import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
-import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
+import { makeD1Shim, migrateD1 } from '../scripts/lib/d1-shim.mjs'
 
 test('local-only features cannot be turned on by hosted environment flags', () => {
   for (const mode of ['production', 'standalone', 'sites']) {
@@ -42,8 +41,7 @@ test('disabling LAN closes the socket route on the local server', async (t) => {
 test('hosted board migration, daily race, score replay, recovery and cleanup', async (t) => {
   const conn = new DatabaseSync(':memory:')
   t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  migrateD1(conn)
   const db = makeD1Shim(conn)
   let token = ''
   async function api(path, body, status = 200) {

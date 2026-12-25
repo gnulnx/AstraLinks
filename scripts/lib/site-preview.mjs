@@ -1,9 +1,8 @@
 import { once } from 'node:events'
-import { readdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import express from 'express'
-import { makeD1Shim } from './d1-shim.mjs'
+import { makeD1Shim, migrateD1 } from './d1-shim.mjs'
 
 // Exercise the built Sites HTML, assets and rankings API without a live database.
 // Only the disconnect tests need writes. Never proxy a request upstream.
@@ -11,9 +10,7 @@ export async function openSitePreview({ allowWrites = false } = {}) {
   const root = new URL(process.env.ASTRALINKS_SITE_BUILD === '1' ? '../../dist/' : '../../dist-site/', import.meta.url)
   const { default: worker } = await import(new URL('server/index.js', root))
   const db = new DatabaseSync(':memory:')
-  const migrations = new URL('../../drizzle/', import.meta.url)
-  for (const name of readdirSync(migrations).filter((file) => file.endsWith('.sql')).sort())
-    db.exec(readFileSync(new URL(name, migrations), 'utf8'))
+  migrateD1(db)
   const DB = makeD1Shim(db)
   const app = express()
   let drop

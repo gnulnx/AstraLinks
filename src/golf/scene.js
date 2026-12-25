@@ -768,6 +768,7 @@ export function createScene(canvas, readHud, renderGuard) {
   function getRenderInfo() {
     return {
       renderer: readRendererString(),
+      golfer: golfer.selected(),
       triangles: renderer.info.render.triangles,
       drawCalls: renderer.info.render.calls,
       pixelRatio: renderer.getPixelRatio(),
@@ -776,10 +777,10 @@ export function createScene(canvas, readHud, renderGuard) {
       shadowsEnabled: renderer.shadowMap.enabled,
     }
   }
-  return {setHole,render,applyQuality,markShadowDirty,getRenderInfo,trainContact:(now)=>train?.contact(now),elevationAt:(p)=>height(p.x,p.z),dispose(){
+  return {setHole,render,selectGolfer:golfer.select,applyQuality,markShadowDirty,getRenderInfo,trainContact:(now)=>train?.contact(now),elevationAt:(p)=>height(p.x,p.z),dispose(){
     renderGuard?.clearFence()
     canvas.removeEventListener('webglcontextrestored', onContextRestored)
-    sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
+    golfer.dispose();sun.shadow.dispose();clearWorld();cancelSky?.();sky?.dispose();grass.dispose()
     treeMaterials.forEach(m=>{m.map.dispose();m.dispose()});shade.dispose()
     scene.traverse(o=>{o.geometry?.dispose();o.material?.dispose()});ballMap.dispose();renderer.dispose()
   }}
