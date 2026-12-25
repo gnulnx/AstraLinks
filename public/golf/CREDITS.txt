@@ -45,3 +45,13 @@ Looking down a long, deep valley in the Canadian Rockies in early morning. Layer
 
 public/golf/wildflowers.webp
 Use case: photorealistic-natural. Game texture atlas on transparent background. Exactly three well separated clusters of Canadian Rockies wildflowers, straight-on side elevation. One wide 2:1 horizontal image with three distinct groups, equally spaced (centers at one sixth, one half, five sixths of the image width), all full plants extending from just above the bottom edge to near the top, none cropped. First cluster: graceful spikes of violet and indigo purple lupines with rich dark green palmate leaves and natural fine grass amongst them, a group of four stalks of different heights. Second cluster: a tuft of golden yellow and cream daisy-like alpine wildflowers on slender stems with green leaves. Third cluster: a clump of red and pink Indian paintbrush mountain flowers in full bloom with green leaves. In each group, natural, irregular spread, individual slender stalks, many petals. Backlit by warm sunshine coming from upper right. Photographic detail, crisp textures, saturated yet natural. Clear transparent gaps between clusters and between stalks. No roots, no soil, no horizon, no background, no lettering or labels.
+
+public/golf/players/*.glb and *.webp
+AstraLinks original golfer designs, outfits, accessories, hairstyles and swing rig.
+The heads adapt the MakeHuman Community MPFB2 base mesh and CC0 shape targets.
+Base mesh copyright 2020 Data Collection AB, Joel Palmius and Jonas Hauquier.
+Pinned source and CC0 license
+https://github.com/makehumancommunity/mpfb2/tree/30c159e4632ce72a6c0c6ec9650987cf432608cc/src/mpfb/data
+https://github.com/makehumancommunity/mpfb2/blob/30c159e4632ce72a6c0c6ec9650987cf432608cc/LICENSE.ASSETS.md
+https://creativecommons.org/publicdomain/zero/1.0/
+The portraits are rendered from the playable meshes. See art/golfers/ for the Blender source and exact input list.

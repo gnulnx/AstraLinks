@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
-import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
+import { makeD1Shim, migrateD1 } from '../scripts/lib/d1-shim.mjs'
 import { rankedCourses } from '../src/golf/course.js'
 import { newRound } from '../src/golf/round.js'
 import {
@@ -367,8 +367,7 @@ runBackendContract('Node SQLite rankings server', async (t) => {
 runBackendContract('Cloudflare Sites Worker D1', async (t) => {
   const conn = new DatabaseSync(':memory:')
   t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  migrateD1(conn)
   const db = makeD1Shim(conn)
   return async (path, body, token = '', status = 200) => {
     const res = await worker.fetch(
@@ -387,8 +386,7 @@ runBackendContract('Cloudflare Sites Worker D1', async (t) => {
 test('Cloudflare Sites Worker D1 rejects stale revision races without partial hole writes (H2)', async (t) => {
   const conn = new DatabaseSync(':memory:')
   t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  migrateD1(conn)
   const baseDb = makeD1Shim(conn)
   let injectRace = false
   const racingDb = {
@@ -430,8 +428,7 @@ test('Cloudflare Sites Worker D1 rejects stale revision races without partial ho
 test('Cloudflare Sites Worker D1 enforces H9 auth-on-insert, duplicate-ack ticket guard, and B1 legacy finished rejection', async (t) => {
   const conn = new DatabaseSync(':memory:')
   t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  migrateD1(conn)
   const baseDb = makeD1Shim(conn)
   let rotateBeforeInsert = false
   let replaceBeforeDupBatch = false
@@ -511,8 +508,7 @@ test('client checkpoint queue (B4), stale-save guards (B5), malformed 200 handli
   const course = rankedCourses.get('stock')
   const conn = new DatabaseSync(':memory:')
   t.after(() => conn.close())
-  conn.exec(readFileSync(new URL('../drizzle/0000_clubhouse.sql', import.meta.url), 'utf8'))
-  conn.exec(readFileSync(new URL('../drizzle/0001_hole_rankings.sql', import.meta.url), 'utf8'))
+  migrateD1(conn)
   const db = makeD1Shim(conn)
   const storage = memoryStorage()
   let token = ''

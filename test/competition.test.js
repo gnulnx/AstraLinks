@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
-import { makeD1Shim } from '../scripts/lib/d1-shim.mjs'
+import { makeD1Shim, migrateD1 } from '../scripts/lib/d1-shim.mjs'
 import { createGolfHost } from '../server/host.js'
 import worker from '../sites/worker.js'
 import { splitBoards } from '../src/golf/competition.js'
@@ -24,9 +25,7 @@ async function clubhouse(t, hosted) {
   let connection, request, beforeBatch
   if (hosted) {
     connection = new DatabaseSync(':memory:')
-    for (const file of ['0000_clubhouse.sql', '0001_hole_rankings.sql']) {
-      connection.exec(readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8'))
-    }
+    migrateD1(connection)
     const base = makeD1Shim(connection)
     const DB = {
       ...base,
@@ -85,6 +84,53 @@ test('each full route uses the same two ordered nines as its physical holes', ()
 
 for (const hosted of [false, true]) {
   const label = hosted ? 'Sites D1' : 'SQLite'
+  test(label + ': golfer belongs to the player and never changes scores, name or active rounds', async (t) => {
+    const { api, play, state } = await clubhouse(t, hosted)
+    const name = 'Pine'
+    assert.deepEqual(await play('profile'), { name, golfer: 'grant', bests: [] })
+    await api('profile', undefined, '', 401)
+    await api('profile', { golfer: 'kai' }, '', 401)
+    for (const golfer of [null, '', 'unknown', ['liv'], 0, '../maya']) await play('profile', { golfer }, 400)
+    await api('players', { name: 'Birch', golfer: 'unknown' }, '', 400)
+    const other = await api('players', { name: 'Birch', golfer: 'liv' }, '', 201)
+    const { ticket } = await play('stock/start', {})
+    await play('stock/hole', { ticket, index: 0, shots: pickup })
+    const before = state('stock')
+    for (let i = 0; i < 2; i++) {
+      const result = await play('profile', { golfer: 'maya', name: 'Birch', player: 2, score: 1 })
+      assert.deepEqual(result, { name, golfer: 'maya' })
+    }
+    assert.deepEqual(await play('profile'), { name, golfer: 'maya', bests: [] })
+    assert.deepEqual(state('stock'), before)
+    assert.deepEqual(await api('profile', undefined, other.token), { name: 'Birch', golfer: 'liv', bests: [] })
+    const { code } = await play('backup', {})
+    const { token } = await api('recover', { code })
+    await play('profile', undefined, 401)
+    await play('profile', { golfer: 'kai' }, 401)
+    assert.deepEqual(await api('profile', undefined, token), { name, golfer: 'maya', bests: [] })
+    assert.deepEqual(state('stock'), before)
+    await api('delete', { confirm: name }, token)
+    await api('profile', undefined, token, 401)
+    const replacement = await api('players', { name }, '', 201)
+    assert.deepEqual(await api('profile', undefined, replacement.token), { name, golfer: 'grant', bests: [] })
+  })
+
+  test(label + ': profile ranks match tied and improved scores and exclude daily results', async (t) => {
+    const { api, play, connection } = await clubhouse(t, hosted)
+    const insert = hosted
+      ? "INSERT INTO rounds(board,player,score,revision,updated,game) VALUES(?,?,?,'r',0,'{}')"
+      : 'INSERT INTO scores(board,player,score) VALUES(?,?,?)'
+    await api('players', { name: 'Birch' }, '', 201)
+    await api('players', { name: 'Oak' }, '', 201)
+    const ids = connection.prepare('SELECT id FROM players ORDER BY id').all()
+    const q = connection.prepare(insert)
+    for (const [i, { id }] of ids.entries()) q.run('stock', id, i === 2 ? 29 : 30)
+    q.run('2026-12-24', ids[0].id, 4)
+    const { bests } = await play('profile')
+    assert.deepEqual(bests, [{ board: 'stock', score: 30, rank: 2 }])
+    assert.equal(bests[0].rank, (await play('stock')).personal.rank)
+  })
+
   test(label + ': the turn banks a verified nine even if the player discards the rest', async (t) => {
     const { play, api, state } = await clubhouse(t, hosted)
     const other = await api('players', { name: 'Birch' }, '', 201)
@@ -107,6 +153,7 @@ for (const hosted of [false, true]) {
     const ack = await play('full/hole', ninth)
     const split = { id: 'tideline', strokes: 98, score: 98, rank: 1, improved: true }
     assert.deepEqual(ack.splits, { front: split })
+    assert.deepEqual((await play('profile')).bests, [{ board: 'tideline', score: 98, rank: 1 }])
     assert.equal(ack.result, undefined)
     const resume = await play('full/start', { resume: true })
     assert.deepEqual(resume.splits, ack.splits)
@@ -166,6 +213,11 @@ for (const hosted of [false, true]) {
     await play('full/finish', { ...finish, shots: Array(216).fill(bump) }, 409)
     assert.deepEqual(await play('full/finish', finish), { ...ack.result, splits: ack.splits })
     assert.deepEqual((await play('full')).rows, [{ name: 'Pine', score: 216, rank: 1 }])
+    assert.deepEqual((await play('profile')).bests, [
+      { board: 'back', score: 108, rank: 1 },
+      { board: 'full', score: 216, rank: 1 },
+      { board: 'tideline', score: 98, rank: 1 },
+    ])
     assert.equal((await play('back/hole?index=8')).personal.score, 12)
   })
 
@@ -314,4 +366,38 @@ test('Sites D1: identical final and turn retries converge, competing histories c
   assert.deepEqual(await play('full/finish', finish), winner)
   assert.deepEqual((await play('full/hole', ninth)).splits, winner.splits)
   assert.equal((await play('full')).rows.length, 1)
+})
+
+test('adding the golfer choice preserves previously registered players and their scores on both hosts', async (t) => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'profile-upgrade-'))
+  const token = '7'.repeat(64)
+  const key = createHash('sha256').update(token).digest('hex')
+  const headers = { authorization: 'Bearer ' + token }
+  const expected = { name: 'Pine', golfer: 'grant', bests: [{ board: 'full', score: 67, rank: 1 }] }
+  const file = join(dataDir, 'clubhouse.sqlite')
+  const legacy = new DatabaseSync(file)
+  legacy.exec(`CREATE TABLE players(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, token TEXT UNIQUE, recovery TEXT UNIQUE);
+    CREATE TABLE scores(board TEXT,player INTEGER REFERENCES players,score INTEGER,PRIMARY KEY(board,player));
+    PRAGMA user_version=1;`)
+  legacy.prepare("INSERT INTO players VALUES(1,'Pine',?,NULL)").run(key)
+  legacy.exec("INSERT INTO scores VALUES('full',1,67)")
+  legacy.close()
+  const host = createGolfHost({ port: 0, hostname: '127.0.0.1', dataDir })
+  t.after(async () => {
+    await host.close()
+    rmSync(dataDir, { recursive: true, force: true })
+  })
+  const url = (await host.listen()) + '/api/rankings/profile'
+  assert.deepEqual(await (await fetch(url, { headers })).json(), expected)
+
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const migrate = (file) => db.exec(readFileSync(new URL('../drizzle/' + file, import.meta.url), 'utf8'))
+  migrate('0000_clubhouse.sql')
+  migrate('0001_hole_rankings.sql')
+  db.prepare("INSERT INTO players VALUES(1,'Pine','pine',?,NULL)").run(key)
+  db.exec("INSERT INTO rounds VALUES('full',1,'revision',0,'{}',67)")
+  migrate('0002_player_golfer.sql')
+  const response = await worker.fetch(new Request(url, { headers }), { DB: makeD1Shim(db) })
+  assert.deepEqual(await response.json(), expected)
 })

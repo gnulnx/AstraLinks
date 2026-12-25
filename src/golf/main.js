@@ -22,6 +22,7 @@ import {
 import { createRenderGuard } from './render-guard.js'
 import { createDiagnostics, mountDiagnosticsOverlay } from './diagnostics.js'
 import { scorecard } from './scorecard.js'
+import { playerProfile } from './profile.js'
 import { clubhouse } from './clubhouse.js'
 import { roundDisplay, clubPicker } from './display.js'
 import { playbackFraction, CENTER, puttMeter, swingTiming, STRIKE_MS } from './swing.js'
@@ -423,6 +424,7 @@ function playingSurface() {
       renderGuard,
     )
     scene.applyQuality(renderGuard.tier())
+    scene.selectGolfer(profile.selected())
   } catch (e) {
     console.error(e)
     leave('The 3D course needs WebGL 2. Enable browser hardware acceleration and reopen AstraLinks.')
@@ -1123,6 +1125,14 @@ const openBoard = rankings(
   practiceDaily,
   confirmDiscard,
 )
+
+const profile = playerProfile({
+  boardsEnabled,
+  openBoard,
+  onOpen: () => { launchGeneration++ },
+  // A returning player can launch straight from the lobby before the profile read resolves.
+  onReady: (id) => { if (screen === 'game') scene?.selectGolfer(id) },
+})
 
 function confirmDiscard(saved, onDiscarded) {
   // Cancel any pending clubhouse launch and act on the displayed round only.

@@ -73,10 +73,7 @@ try {
   await tap('recover')
   await page.fill('#recoveryCode', code)
   await tap('useCode')
-  await page
-    .getByText(/Daily_Golfer/)
-    .first()
-    .waitFor()
+  await page.locator('#myRank').filter({ hasText: 'Daily_Golfer' }).waitFor()
   // Play to the last stroke through the server, then check the result in the game.
   await page.evaluate(async (game) => {
     while (game.round.players[0].strokes < 11) {

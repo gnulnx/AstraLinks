@@ -6,6 +6,7 @@ export const players = sqliteTable('players', {
   normalized: text('normalized').notNull().unique(),
   token: text('token').notNull().unique(),
   recovery: text('recovery').unique(),
+  golfer: text('golfer'),
 })
 
 // The score and game share a row so a single conditional write settles a swing.

@@ -82,7 +82,7 @@ try {
   await page.locator('#modalActions button').last().click()
   await page.reload()
   await page.click('#rankings')
-  await page.getByText(/Captain_9/).waitFor()
+  await page.locator('#myRank').filter({ hasText: 'Captain_9' }).waitFor()
   await page.click('#boardClose')
   // A saved identity must only skip nickname entry, never the course choice.
   assert.deepEqual(starts, ['/api/rankings/stock/start'])

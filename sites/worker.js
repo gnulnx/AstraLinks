@@ -1,3 +1,5 @@
+import { isGolfer } from '../src/golf/roster.js'
+import { hostedProfile, profileBoards, playerProfile, updateGolfer } from '../server/player-profile.js'
 import { dailyHole } from '../src/golf/daily.js'
 import { rankedCourses as courses } from '../src/golf/course.js'
 import { newRound, nextHole, newWind } from '../src/golf/round.js'
@@ -76,14 +78,16 @@ export async function rankings(request, db, route) {
     return reply(topShotReel(results))
   }
   if (write && route === 'players') {
+    if (body.golfer !== undefined && !isGolfer(body.golfer)) return fail('Unknown golfer.')
     const error = handleError(body.name)
     if (error) return fail(error)
     const token = secret()
     const row = await sql(
-      'INSERT OR IGNORE INTO players(name,normalized,token) VALUES(?,?,?) RETURNING name',
+      'INSERT OR IGNORE INTO players(name,normalized,token,golfer) VALUES(?,?,?,?) RETURNING name',
       body.name,
       body.name.toLowerCase(),
       await digest(token),
+      body.golfer ?? null,
     ).first()
     return row
       ? reply({ name: row.name, token }, 201)
@@ -105,6 +109,18 @@ export async function rankings(request, db, route) {
   }
   const token = request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1]
   const key = token && (await digest(token))
+  if (route === 'profile') {
+    const expiredPlayer = () => fail('Restore your player to use this profile.', 401)
+    if (!key) return expiredPlayer()
+    if (!write) {
+      const { results } = await sql(hostedProfile, ...profileBoards, key).all()
+      const profile = playerProfile(results)
+      return profile ? reply(profile) : expiredPlayer()
+    }
+    if (!isGolfer(body.golfer)) return fail('Unknown golfer.')
+    const saved = await sql(updateGolfer, body.golfer, key).first()
+    return saved ? reply(saved) : expiredPlayer()
+  }
   const player = key && (await sql('SELECT id,name FROM players WHERE token=?', key).first())
   if (write && !player) return fail('Restore your player on the leaderboard.', 401)
   if (write && route === 'backup') {

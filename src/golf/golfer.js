@@ -9,6 +9,7 @@ import {
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { addMesh, ellipsoid, rod, geometry, V, TAU, paint } from './geometry.js'
+import { loadPlayer } from './players.js'
 import { golfPose, strokePhase, clubsAtAddress } from './pose.js'
 
 function group(parent) {
@@ -386,6 +387,16 @@ function place(part, position, rotation) {
   part.quaternion.copy(rotation)
 }
 
+export function displayDriver() {
+  const club = new Group()
+  const palette = { navy: '#132c40', chrome: '#c4d7df', white: '#fffbea', leather: '#4b3029', cloth: '#fa5539' }
+  const colors = Object.fromEntries(Object.entries(palette).map(([name, value]) => [name, paint(value)]))
+  equipment(club, clubsAtAddress[0], 0, colors)
+  bake(club, new MeshStandardMaterial({ vertexColors: true, roughness: 0.48 }))
+  Object.values(colors).forEach((mat) => mat.dispose())
+  return club
+}
+
 export function createGolfer(scene, contactShadow) {
   const body = group(scene)
   const colors = {
@@ -403,10 +414,12 @@ export function createGolfer(scene, contactShadow) {
     hair: '#442e25',
   }
   const c = Object.fromEntries(Object.entries(colors).map(([key, value]) => [key, paint(value)]))
-  const { pelvis, shirt } = clothes(body, c)
-  const face = group(body)
+  // Remain playable on a slow connection or if an optional GLB fails.
+  const fallback = group(body)
+  const { pelvis, shirt } = clothes(fallback, c)
+  const face = group(fallback)
   portrait(face, c)
-  const parts = [limbs(body, c, -1), limbs(body, c, 1)]
+  const parts = [limbs(fallback, c, -1), limbs(fallback, c, 1)]
   const bag = clubsAtAddress.map((spec, i) => {
     const club = group(body)
     equipment(club, spec, i, c)
@@ -414,8 +427,36 @@ export function createGolfer(scene, contactShadow) {
   })
   const shadows = parts.map(() => contactShadow(body, 0, 0, 0, 0.5, 0.34))
   const finish = new MeshStandardMaterial({ vertexColors: true, roughness: 0.79 })
-  body.children.filter((g) => g.isGroup).forEach((g) => bake(g, finish))
+  for (const g of [...fallback.children, ...bag]) bake(g, finish)
   Object.values(c).forEach((mat) => mat.dispose())
+  let current, ready, request = 0, loading
+  async function select(id) {
+    if (id === loading || id === ready?.id) return
+    const version = ++request
+    ready?.dispose()
+    ready = null
+    loading = null
+    if (id === current?.id) return
+    // Never show the previous player's golfer on another account.
+    current?.dispose()
+    current = null
+    fallback.visible = true
+    loading = id
+    try {
+      const next = await loadPlayer(id)
+      if (version !== request) return next.dispose()
+      ready = next
+    } catch {
+      // A later visit to the tee will retry the download.
+    } finally {
+      if (request === version) loading = null
+    }
+  }
+  function dispose() {
+    request++
+    current?.dispose()
+    ready?.dispose()
+  }
   let idle = 1,
     lastPhase = 0
   function update(time, dt, club, swing, shot, elapsed, ground, replay) {
@@ -424,30 +465,43 @@ export function createGolfer(scene, contactShadow) {
     const phase = shot || swing ? target : MathUtils.damp(lastPhase, 0, 13, dt)
     lastPhase = shot ? 0 : phase
     const p = golfPose(club, phase, { time, idle: shot ? 0 : idle, elapsed, shot, ground })
-    place(pelvis, p.pelvis, p.hips)
-    place(shirt, p.shoulder, p.chest)
-    place(face, p.neck, p.head)
+    // No uploads or appearance changes mid-stroke.
+    if (ready && !swing && !shot) {
+      current?.dispose()
+      current = ready
+      ready = null
+      body.add(current.scene)
+      fallback.visible = false
+    }
+    if (current) current.pose(p, club)
+    else {
+      place(pelvis, p.pelvis, p.hips)
+      place(shirt, p.shoulder, p.chest)
+      place(face, p.neck, p.head)
+    }
     bag.forEach((part, i) => (part.visible = i === club))
     place(bag[club], p.grip, p.clubRotation)
-    const gripAxis = clubsAtAddress[club].shaft.clone().normalize().applyQuaternion(p.clubRotation)
-    const hold = new Quaternion().setFromUnitVectors(up, gripAxis)
+    const hold = !current && new Quaternion().setFromUnitVectors(
+      up, clubsAtAddress[club].shaft.clone().normalize().applyQuaternion(p.clubRotation),
+    )
     for (const [i, part] of parts.entries()) {
       const { hip, knee, ankle, toe, q } = p.legs[i]
-      const { socket, elbow, hand } = p.arms[i]
-      segment(part.thigh, knee, hip)
-      segment(part.shin, ankle, knee)
-      place(part.shoe, toe, q)
       const shadow = shadows[i]
       shadow.position.copy(toe).lerp(ankle, 0.63)
       shadow.position.y = ground(shadow.position.x, shadow.position.z) + 0.032
       const lift = toe.y - ground(toe.x, toe.z)
       shadow.scale.setScalar(Math.max(0, 1 - 4 * lift))
       shadow.rotation.z = Math.atan2(ankle.z - toe.z, toe.x - ankle.x)
+      if (current) continue
+      const { socket, elbow, hand } = p.arms[i]
+      segment(part.thigh, knee, hip)
+      segment(part.shin, ankle, knee)
+      place(part.shoe, toe, q)
       segment(part.sleeve, elbow, socket)
       segment(part.forearm, hand, elbow)
       place(part.hand, hand, hold)
       if (i === 1 && p.release) part.hand.quaternion.slerp(part.forearm.quaternion, p.release)
     }
   }
-  return { body, update }
+  return { body, update, select, dispose, selected: () => current?.id }
 }

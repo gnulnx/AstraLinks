@@ -1,3 +1,5 @@
+import { isGolfer } from './roster.js'
+
 // Opt-in performance diagnostics with lazy allocation, strictly bounded buffers,
 // separate animation/render latency accounting, and credential redaction.
 // Disabled by default; enable via ?perf=1 (or ?diag=1) or the programmatic API.
@@ -122,6 +124,7 @@ function defaultMeta() {
     shadowsEnabled: null,
     renderGuardArmed: false,
     renderGuardActive: false,
+    golfer: null,
     triangles: 0,
     drawCalls: 0,
     hole: null,
@@ -214,6 +217,7 @@ export function createDiagnostics({
     if (typeof patch.shadowsEnabled === 'boolean') meta.shadowsEnabled = patch.shadowsEnabled
     if (typeof patch.renderGuardArmed === 'boolean') meta.renderGuardArmed = patch.renderGuardArmed
     if (typeof patch.renderGuardActive === 'boolean') meta.renderGuardActive = patch.renderGuardActive
+    if ('golfer' in patch) meta.golfer = isGolfer(patch.golfer) ? patch.golfer : null
     if (Number.isFinite(patch.triangles)) meta.triangles = Math.round(patch.triangles)
     if (Number.isFinite(patch.drawCalls)) meta.drawCalls = Math.round(patch.drawCalls)
     if (patch.hole !== undefined) {
@@ -340,6 +344,7 @@ export function createDiagnostics({
       shadowsEnabled: m.shadowsEnabled,
       renderGuardArmed: m.renderGuardArmed,
       renderGuardActive: m.renderGuardActive,
+      golfer: m.golfer,
       triangles: m.triangles,
       drawCalls: m.drawCalls,
       hole: m.hole,

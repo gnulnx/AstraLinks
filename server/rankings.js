@@ -1,3 +1,5 @@
+import { isGolfer } from '../src/golf/roster.js'
+import { localProfile, profileBoards, playerProfile, updateGolfer } from './player-profile.js'
 import { handleError } from '../src/golf/verification.js'
 import { Router, json } from 'express'
 import { randomBytes, createHash } from 'node:crypto'
@@ -71,6 +73,8 @@ function openDatabase(directory) {
   `)
   // Import only once. An old token must never become valid again after recovery.
   transaction(db, () => {
+    if (!db.prepare('PRAGMA table_info(players)').all().some((column) => column.name === 'golfer'))
+      db.exec('ALTER TABLE players ADD COLUMN golfer TEXT')
     if (db.prepare('PRAGMA user_version').get().user_version) return
     let legacy = []
     try {
@@ -171,15 +175,30 @@ export function rankings(directory, clock = Date.now) {
   })
   router.post('/players', (req, res) => {
     const name = req.body?.name
+    const golfer = req.body?.golfer
+    if (golfer !== undefined && !isGolfer(golfer)) return res.status(400).json({ error: 'Unknown golfer.' })
     const error = handleError(name)
     if (error) return res.status(400).json({ error })
     const token = secret()
     if (
-      !query('INSERT OR IGNORE INTO players(name,token) VALUES(?,?)').run(name, digest(token))
+      !query('INSERT OR IGNORE INTO players(name,token,golfer) VALUES(?,?,?)').run(name, digest(token), golfer ?? null)
         .changes
     )
       return res.status(409).json({ error: 'That nickname is taken. Try another.' })
     res.status(201).json({ token, name })
+  })
+  router.get('/profile', (req, res) => {
+    const profile = req.player && playerProfile(query(localProfile).all(...profileBoards, req.player.token))
+    if (!profile) return res.status(401).json({ error: 'Restore your player to use this profile.' })
+    res.json(profile)
+  })
+  router.post('/profile', (req, res) => {
+    if (!req.player) return res.status(401).json({ error: 'Restore your player to use this profile.' })
+    const golfer = req.body?.golfer
+    if (!isGolfer(golfer)) return res.status(400).json({ error: 'Unknown golfer.' })
+    const saved = query(updateGolfer).get(golfer, req.player.token)
+    if (!saved) return res.status(401).json({ error: 'Restore your player to use this profile.' })
+    res.json(saved)
   })
   router.post('/backup', (req, res) => {
     if (!req.player) return res.sendStatus(401)
