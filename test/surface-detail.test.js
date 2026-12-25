@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Group, Raycaster, Vector3 } from 'three'
-import { timberfallFull, bearing, distance } from '../src/golf/course.js'
+import { timberfallFull, bearing, distance, lie } from '../src/golf/course.js'
 import { newRound, takeShot, setupShot } from '../src/golf/round.js'
 import { clearGroundView, courseCamera } from '../src/golf/camera.js'
 import { ballCenter } from '../src/golf/greenside.js'
 import { createTerrain } from '../src/golf/terrain.js'
 import { buildLand } from '../src/golf/cove-land.js'
+import { lake } from '../src/golf/alpine-materials.js'
 import { surfaceDetail } from '../src/golf/surface-detail.js'
 
-function play(layout, club, heading, angle, power) {
+function play(layout, club, heading, angle, power, mph = 14) {
   const hole = timberfallFull.holes.find((h) => h.layout === layout)
   const { tee, pin } = hole
   const course = { holes: [hole] }
-  const round = newRound(course, 1, { mph: 14, heading: (heading * Math.PI) / 180 })
+  const round = newRound(course, 1, { mph, heading: (heading * Math.PI) / 180 })
   const shot = takeShot(course, round, {
     club,
     aim: bearing(tee, pin) + (angle * Math.PI) / 180,
@@ -25,7 +26,7 @@ function play(layout, club, heading, angle, power) {
   buildLand(world, hole, terrain, null, { value: 0 })
   const ground = world.children.filter((m) => m.userData.playingSurface)
   const detail = surfaceDetail(world, hole, terrain)
-  return { ground, detail, hole, shot, round, terrain }
+  return { world, ground, detail, hole, shot, round, terrain }
 }
 
 function checkContact(ground, { height }, point) {
@@ -49,6 +50,37 @@ function bytes(ground) {
     0,
   )
 }
+
+test('The Plunge keeps the ball and stance on visible rough below lake level', () => {
+  const { world, detail, hole, shot, round, terrain } = play('plunge', 0, 90, -6, 0.6, 17)
+  lake(world, { value: 0 }, false)
+  detail(shot.to)
+  world.updateMatrixWorld()
+  const { x, z } = shot.to
+  const rise = terrain.height(hole.pin.x, hole.pin.z) - terrain.height(x, z)
+  assert.equal(round.last, 'Clean strike · 213 yd · Rough')
+  assert.equal(Math.round(distance(shot.to, hole.pin)), 28)
+  assert.equal(Math.round(rise), 14)
+  const recovery = setupShot(hole, shot.to, rise)
+  const top = (x, z) => {
+    const down = new Raycaster(new Vector3(x, 250, z), new Vector3(0, -1, 0))
+    return down.intersectObjects(world.children, false)[0]
+  }
+  for (const offset of [0, -0.9, -1.3]) {
+    const px = x + offset * Math.cos(recovery.aim)
+    const pz = z + offset * Math.sin(recovery.aim)
+    assert.equal(top(px, pz)?.object.userData.playingSurface, true, 'water covers the rough at offset ' + offset)
+  }
+  // The terrain still draws the carry hazard. The lake continues beyond all four edges.
+  assert.equal(lie(hole, { x: 0, z: -90 }), 'Water')
+  assert.equal(top(0, -90)?.point.y, 0)
+  for (const [x, z] of [[250, -90], [-250, -90], [0, 110], [0, -350]]) {
+    assert.ok(Math.abs(top(x, z)?.point.y + 0.04) < 1e-6, 'missing lake at ' + [x, z])
+  }
+  takeShot({ holes: [hole] }, round, { ...recovery, power: 0.5, timing: 0 })
+  assert.equal(round.last, 'Clean strike · 28 yd · Green')
+  assert.equal(round.players[0].strokes, 2)
+})
 
 test('a saved rough recovery and the animated roll agree with visible turf and stance', () => {
   for (const resume of [true, false]) {

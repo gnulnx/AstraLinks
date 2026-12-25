@@ -239,7 +239,7 @@ export function buildValley(world, hole, terrain, grass) {
     }
   }
   if ([7, 10, 11, 13, 15].includes(id)) {
-    // Extend the lake below the mesh so the frame never ends at a square edge.
+    // Continue the water past the surveyed banks to the horizon.
     lake(world, clock, id === 7)
   }
   if (id === 7) {

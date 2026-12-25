@@ -39,6 +39,27 @@ export const lakeShader = `
     return mix(col,vec3(.29,.48,.55),.38*smoothstep(220.,920.,distance(p,cameraPosition)));
   }`
 
+// The rectangular Timberfall grid already draws its own water hazards.
+// Frame it with the distant lake so low, playable hollows can stay dry.
+function lakeBackdrop(world) {
+  const land = new T.Box3()
+  for (const mesh of world.children) {
+    if (mesh.userData.playingSurface) land.union(mesh.geometry.boundingBox)
+  }
+  const { min, max } = land
+  const rectangle = (west, east, south, north) => [
+    west, 0, south, east, 0, south, east, 0, north, west, 0, north,
+  ]
+  const horizon = rectangle(-1100, 1100, 890, -1310)
+  const rim = rectangle(min.x, max.x, max.z, min.z)
+  const faces = []
+  for (let i = 0; i < 4; i++) {
+    const next = (i + 1) % 4
+    faces.push(i, next, next + 4, i, next + 4, i + 4)
+  }
+  return geometry([...horizon, ...rim], faces)
+}
+
 export function lake(world, clock, spillway) {
   const mat = new T.ShaderMaterial({
     uniforms: { clock },
@@ -54,15 +75,12 @@ export function lake(world, clock, spillway) {
       varying vec3 p;uniform float clock;
       void main(){gl_FragColor=vec4(lakeColor(p,clock),1.);}`,
   })
-  const plane = addMesh(
-    world,
-    new T.PlaneGeometry(2200, spillway ? 920 : 2200),
-    mat,
-    0,
-    spillway ? 17.96 : -0.04,
-    spillway ? -941 : -210,
-  )
-  plane.rotation.x = -Math.PI / 2
+  if (spillway) {
+    const plane = addMesh(world, new T.PlaneGeometry(2200, 920), mat, 0, 17.96, -941)
+    plane.rotation.x = -Math.PI / 2
+  } else {
+    addMesh(world, lakeBackdrop(world), mat, 0, -0.04)
+  }
 }
 
 export function outcrops(world, number) {
